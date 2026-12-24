@@ -1,9 +1,9 @@
 {
   "name": "lotr-themes",
   "displayName": "Middle-earth Themes (LOTR Bundle)",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "category": "fun",
-  "description": "All-in-one Antigravity UI theme bundle combining all 8 animated Middle-earth locations (14 Light & Dark themes): Plains of Mordor, The Shire, Rivendell, Minas Tirith, Lothlórien, Mines of Moria, The Grey Havens, and Isengard.",
+  "description": "All-in-one Antigravity UI theme bundle combining all 9 animated Middle-earth locations (16 Light & Dark themes): Plains of Mordor, The Shire, Bag End Study, Rivendell, Minas Tirith, Lothlórien, Mines of Moria, The Grey Havens, and Isengard.",
   "keywords": [
     "lotr",
     "middle-earth",

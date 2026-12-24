@@ -7,6 +7,7 @@
     { "repo": "devicenul/lothlorien-agy-theme", "asset": "lothlorien-theme.zip" },
     { "repo": "devicenul/moria-agy-theme", "asset": "moria-theme.zip" },
     { "repo": "devicenul/grey-havens-agy-theme", "asset": "grey-havens-theme.zip" },
-    { "repo": "devicenul/isengard-agy-theme", "asset": "isengard-theme.zip" }
+    { "repo": "devicenul/isengard-agy-theme", "asset": "isengard-theme.zip" },
+    { "repo": "devicenul/hobbit-hole-agy-theme", "asset": "hobbit-hole-theme.zip" }
   ]
 }

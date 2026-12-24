@@ -1,6 +1,6 @@
 # Middle-earth Themes (`lotr-agy-theme`)
 
-One plugin to rule them all — an automated Antigravity UI theme bundle that pulls the latest GitHub Releases from all **8 Middle-earth theme repos** (**14 Light & Dark themes** total) and repackages them into a single, ready-to-install zip.
+One plugin to rule them all — an automated Antigravity UI theme bundle that pulls the latest GitHub Releases from all **9 Middle-earth theme repos** (**16 Light & Dark themes** total) and repackages them into a single, ready-to-install zip.
 
 ## Included Locations
 
@@ -14,6 +14,7 @@ One plugin to rule them all — an automated Antigravity UI theme bundle that pu
 | **Mines of Moria** | Dark only *(3 miles underground)* | [devicenul/moria-agy-theme](https://github.com/devicenul/moria-agy-theme) |
 | **The Grey Havens** | Light & Dark | [devicenul/grey-havens-agy-theme](https://github.com/devicenul/grey-havens-agy-theme) |
 | **Isengard** | Light & Dark | [devicenul/isengard-agy-theme](https://github.com/devicenul/isengard-agy-theme) |
+| **Bag End Study** | Light & Dark | [devicenul/hobbit-hole-agy-theme](https://github.com/devicenul/hobbit-hole-agy-theme) |
 
 ## How to Install
 
