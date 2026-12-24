@@ -244,6 +244,7 @@ class ThemeRotatorEngine:
             "nextRotationAt": None,
             "nextRotationEpoch": None,
             "stepCounter": 0,
+            "shuffleQueues": {"dark": [], "light": [], "linked": []},
         }
         if self.state_path.is_file():
             raw = parse_jsonc_file(self.state_path)
@@ -251,6 +252,13 @@ class ThemeRotatorEngine:
                 base.update(raw)
         if not isinstance(base.get("stepCounter"), int):
             base["stepCounter"] = 0
+        sq = base.get("shuffleQueues")
+        if not isinstance(sq, dict):
+            sq = {}
+        base["shuffleQueues"] = {
+            bucket: [k for k in sq.get(bucket, []) if isinstance(k, str)]
+            for bucket in ("dark", "light", "linked")
+        }
         return base
 
     def _save_settings(self) -> None:
@@ -382,10 +390,36 @@ class ThemeRotatorEngine:
             and not self.settings["respectSystemTheme"]
         )
 
+    def _reconcile_enabled_themes(self, themes: list[dict[str, Any]]) -> bool:
+        """Migrate stale <old-plugin>/<id> keys to current discovered keys and drop dead/non-LOTR keys."""
+        if not themes or not self.settings.get("enabledThemes"):
+            return False
+        by_key = {t["key"]: t["key"] for t in themes}
+        by_id = {t["id"].lower(): t["key"] for t in themes}
+        reconciled: list[str] = []
+        seen: set[str] = set()
+        for raw_key in self.settings["enabledThemes"]:
+            resolved: str | None = None
+            if raw_key in by_key:
+                resolved = raw_key
+            else:
+                theme_id = raw_key.split("/", 1)[-1].lower()
+                if theme_id in by_id:
+                    resolved = by_id[theme_id]
+            if resolved and resolved not in seen:
+                seen.add(resolved)
+                reconciled.append(resolved)
+        if reconciled != self.settings["enabledThemes"]:
+            self.settings["enabledThemes"] = reconciled
+            self._save_settings()
+            return True
+        return False
+
     def _eligible_pools(
         self, themes: list[dict[str, Any]]
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
         """Return (dark_pool, light_pool, combined_pool)."""
+        self._reconcile_enabled_themes(themes)
         if self.settings["poolMode"] == "custom":
             enabled = set(self.settings["enabledThemes"])
             filtered = [t for t in themes if t["key"] in enabled]
@@ -397,7 +431,7 @@ class ThemeRotatorEngine:
         return dark_pool, light_pool, filtered
 
     def _pick_next(
-        self, pool: list[dict[str, Any]], current_key: str | None
+        self, pool: list[dict[str, Any]], current_key: str | None, bucket: str
     ) -> dict[str, Any] | None:
         if not pool:
             return None
@@ -405,8 +439,21 @@ class ThemeRotatorEngine:
             return pool[0]
 
         if self.settings["order"] == "shuffle":
-            candidates = [t for t in pool if t["key"] != current_key]
-            return random.choice(candidates or pool)
+            by_key = {t["key"]: t for t in pool}
+            queues = self.state.setdefault(
+                "shuffleQueues", {"dark": [], "light": [], "linked": []}
+            )
+            queue = [k for k in queues.get(bucket, []) if k in by_key and k != current_key]
+            if not queue:
+                # Refill Fisher-Yates shuffle bag so every theme plays once before repeating.
+                queue = list(by_key.keys())
+                random.shuffle(queue)
+                if len(queue) >= 2 and queue[0] == current_key:
+                    swap_idx = random.randint(1, len(queue) - 1)
+                    queue[0], queue[swap_idx] = queue[swap_idx], queue[0]
+            chosen_key = queue.pop(0)
+            queues[bucket] = queue
+            return by_key[chosen_key]
 
         # Sequential
         if current_key:
@@ -453,7 +500,7 @@ class ThemeRotatorEngine:
             ext = src_path.suffix.lower() or ".svg"
             dest_name = f"slot-{slot_mode}-{surface}-{step}{ext}"
             dest_path = self.assets_dir / dest_name
-            shutil.copy2(src_path, dest_path)
+            shutil.copyfile(src_path, dest_path)
 
             entry: dict[str, Any] = {"src": f"assets/{dest_name}"}
             if wp.get("rendering") in ("auto", "pixelated"):
@@ -521,7 +568,7 @@ class ThemeRotatorEngine:
                 (self.state.get("dark") or {}).get("key")
                 or (self.state.get("light") or {}).get("key")
             )
-            chosen = self._pick_next(combined_pool, current_key)
+            chosen = self._pick_next(combined_pool, current_key, "linked")
             if chosen:
                 self._apply_theme_to_slot("dark", chosen)
                 self._apply_theme_to_slot("light", chosen)
@@ -529,14 +576,14 @@ class ThemeRotatorEngine:
         else:
             if slot in ("both", "dark"):
                 current_dark = (self.state.get("dark") or {}).get("key")
-                chosen_dark = self._pick_next(dark_pool, current_dark)
+                chosen_dark = self._pick_next(dark_pool, current_dark, "dark")
                 if chosen_dark:
                     self._apply_theme_to_slot("dark", chosen_dark)
                     rotated_any = True
 
             if slot in ("both", "light"):
                 current_light = (self.state.get("light") or {}).get("key")
-                chosen_light = self._pick_next(light_pool, current_light)
+                chosen_light = self._pick_next(light_pool, current_light, "light")
                 if chosen_light:
                     self._apply_theme_to_slot("light", chosen_light)
                     rotated_any = True
@@ -595,8 +642,14 @@ class ThemeRotatorEngine:
                 self._schedule_next(now)
                 self._save_state()
 
+            # Reset shuffle queues when pool or order settings change
+            if any(k in patch for k in ("order", "poolMode", "enabledThemes", "respectSystemTheme")):
+                self.state["shuffleQueues"] = {"dark": [], "light": [], "linked": []}
+                self._save_state()
+
             # If toggling into/out of linked mode, align slots cleanly if needed
             themes = self.discover_themes()
+            self._reconcile_enabled_themes(themes)
             if self._is_linked_mode() != old_linked and themes:
                 dark_pool, light_pool, combined_pool = self._eligible_pools(themes)
                 if self._is_linked_mode() and combined_pool:

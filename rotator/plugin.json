@@ -1,7 +1,7 @@
 {
   "name": "lotr-theme-rotator",
   "displayName": "LotR Theme Rotator",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "logo": "assets/logo.svg",
   "description": "Automatically rotates through your installed Middle-earth (LOTR) Antigravity UI themes on a configurable schedule (default 5 minutes) with an interactive sidecar panel for custom Light/Dark theme lists, shuffle mode, and instant switching.",
   "suggestedPrompts": [
