@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="LotR Theme Rotator">
+  <defs>
+    <radialGradient id="obsidian-bg" cx="50%" cy="42%" r="65%">
+      <stop offset="0%" stop-color="#222738"/>
+      <stop offset="65%" stop-color="#131622"/>
+      <stop offset="100%" stop-color="#0b0d14"/>
+    </radialGradient>
+    <linearGradient id="gold-ring" x1="18%" y1="12%" x2="84%" y2="88%">
+      <stop offset="0%" stop-color="#fff0b8"/>
+      <stop offset="45%" stop-color="#e8b85a"/>
+      <stop offset="100%" stop-color="#b57a1c"/>
+    </linearGradient>
+    <linearGradient id="gold-arc" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#fae29c"/>
+      <stop offset="55%" stop-color="#dfb053"/>
+      <stop offset="100%" stop-color="#a87018"/>
+    </linearGradient>
+  </defs>
+  <rect x="10" y="10" width="108" height="108" rx="26" fill="url(#obsidian-bg)" stroke="#e6b45c" stroke-opacity="0.58" stroke-width="2.5"/>
+  <circle cx="64" cy="64" r="19" fill="none" stroke="url(#gold-ring)" stroke-width="4.8"/>
+  <path d="M64 52.5 L66.9 61.1 L75.5 64 L66.9 66.9 L64 75.5 L61.1 66.9 L52.5 64 L61.1 61.1 Z" fill="url(#gold-ring)"/>
+  <path d="M33.2 49.6 A34 34 0 0 1 95.95 52.37" fill="none" stroke="url(#gold-arc)" stroke-width="4.2" stroke-linecap="round"/>
+  <polygon points="97.7,57.1 100.3,45.5 88.1,49.9" fill="url(#gold-ring)"/>
+  <path d="M94.8 78.4 A34 34 0 0 1 32.05 75.63" fill="none" stroke="url(#gold-arc)" stroke-width="4.2" stroke-linecap="round"/>
+  <polygon points="30.3,70.9 27.7,82.5 39.9,78.1" fill="url(#gold-ring)"/>
+</svg>

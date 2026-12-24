@@ -9,5 +9,12 @@
     { "repo": "devicenul/grey-havens-agy-theme", "asset": "grey-havens-theme.zip" },
     { "repo": "devicenul/isengard-agy-theme", "asset": "isengard-theme.zip" },
     { "repo": "devicenul/hobbit-hole-agy-theme", "asset": "hobbit-hole-theme.zip" }
+  ],
+  "companions": [
+    {
+      "repo": "devicenul/lotr-ambience-agy",
+      "asset": "lotr-ambience.zip",
+      "description": "Middle-earth Ambience — subtle, non-intrusive procedural Web Audio soundscapes for all 16 Light & Dark variants, auto-synced with LotR Theme Rotator."
+    }
   ]
 }

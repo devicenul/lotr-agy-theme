@@ -8,6 +8,7 @@ Antigravity plugin bundle, validates zero collisions / <= 32 themes /
 XML well-formedness / <= 512 KiB per SVG, and outputs dist/lotr-themes.zip
 plus dist/bundle-manifest.md (for GitHub Release notes).
 """
+import ast
 import json
 import os
 import shutil
@@ -22,9 +23,24 @@ SOURCES_FILE = ROOT / "sources.json"
 DIST_DIR = ROOT / "dist"
 BUNDLE_DIR = DIST_DIR / "lotr-themes"
 ZIP_PATH = DIST_DIR / "lotr-themes.zip"
+ROTATOR_SRC_DIR = ROOT / "rotator"
+ROTATOR_ZIP_PATH = DIST_DIR / "lotr-theme-rotator.zip"
 MANIFEST_MD = DIST_DIR / "bundle-manifest.md"
 MAX_THEMES = 32
 MAX_SVG_BYTES = 512 * 1024
+MAX_APP_HTML_BYTES = 10 * 1024 * 1024
+
+ROTATOR_REQUIRED_FILES = [
+    "plugin.json",
+    "mcp_config.json",
+    "README.md",
+    "themes/rotator-dark.json",
+    "themes/rotator-light.json",
+    "assets/.gitkeep",
+    "assets/logo.svg",
+    "server/rotator_mcp.py",
+    "ui/app.html",
+]
 
 
 def gh_headers() -> dict:
@@ -50,8 +66,71 @@ def download_file(url: str, dest: Path) -> None:
         shutil.copyfileobj(resp, out)
 
 
+def build_rotator_zip() -> int:
+    """Validate and package rotator/ into dist/lotr-theme-rotator.zip."""
+    if not ROTATOR_SRC_DIR.is_dir():
+        print(f"ERROR: Companion plugin directory not found: {ROTATOR_SRC_DIR}", file=sys.stderr)
+        return 1
+
+    DIST_DIR.mkdir(parents=True, exist_ok=True)
+
+    for rel in ROTATOR_REQUIRED_FILES:
+        full = ROTATOR_SRC_DIR / rel
+        if not full.is_file():
+            print(f"ERROR: Missing required rotator file: {full}", file=sys.stderr)
+            return 1
+
+    # Validate JSON manifests & theme slots
+    for rel in (
+        "plugin.json",
+        "mcp_config.json",
+        "themes/rotator-dark.json",
+        "themes/rotator-light.json",
+    ):
+        json.loads((ROTATOR_SRC_DIR / rel).read_text(encoding="utf-8"))
+
+    # Validate Python MCP server syntax
+    server_src = (ROTATOR_SRC_DIR / "server" / "rotator_mcp.py").read_text(encoding="utf-8")
+    ast.parse(server_src, filename="rotator_mcp.py")
+
+    # Validate logo SVG well-formedness & size
+    logo_bytes = (ROTATOR_SRC_DIR / "assets" / "logo.svg").read_bytes()
+    assert 0 < len(logo_bytes) <= MAX_SVG_BYTES, (
+        f"rotator/assets/logo.svg size out of bounds: {len(logo_bytes)}"
+    )
+    logo_text = logo_bytes.decode("utf-8")
+    assert "<!DOCTYPE" not in logo_text and "<script" not in logo_text.lower()
+    logo_root = ET.fromstring(logo_text)
+    assert logo_root.tag == "{http://www.w3.org/2000/svg}svg"
+
+    # Validate bundled MCP App HTML size and non-emptiness
+    app_html = (ROTATOR_SRC_DIR / "ui" / "app.html").read_bytes()
+    assert 0 < len(app_html) <= MAX_APP_HTML_BYTES, (
+        f"rotator/ui/app.html size out of bounds: {len(app_html)}"
+    )
+
+    with zipfile.ZipFile(
+        ROTATOR_ZIP_PATH, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9
+    ) as out_zf:
+        for rel in ROTATOR_REQUIRED_FILES:
+            src_path = ROTATOR_SRC_DIR / rel
+            arcname = Path("lotr-theme-rotator") / rel
+            out_zf.write(src_path, arcname)
+
+    print(
+        f"Packaged companion plugin into {ROTATOR_ZIP_PATH} "
+        f"({ROTATOR_ZIP_PATH.stat().st_size / 1024:.1f} KiB)"
+    )
+    return 0
+
+
 def main() -> int:
-    sources = json.loads(SOURCES_FILE.read_text(encoding="utf-8"))["plugins"]
+    if "--rotator-only" in sys.argv[1:]:
+        return build_rotator_zip()
+
+    raw_sources = json.loads(SOURCES_FILE.read_text(encoding="utf-8"))
+    sources = raw_sources["plugins"]
+    companions = raw_sources.get("companions", [])
     tmp_dir = DIST_DIR / "_downloads"
 
     if DIST_DIR.exists():
@@ -137,13 +216,51 @@ def main() -> int:
             if path.is_file():
                 out_zf.write(path, path.relative_to(DIST_DIR))
 
+    rc = build_rotator_zip()
+    if rc != 0:
+        return rc
+
+    companion_lines = [
+        f"- **`lotr-theme-rotator.zip`** (`{ROTATOR_ZIP_PATH.stat().st_size / 1024:.1f} KiB`) — "
+        "LotR Theme Rotator with interactive sidecar & sidebar UI (automatically rotates through your installed Middle-earth themes)."
+    ]
+    for comp in companions:
+        repo = comp["repo"]
+        asset_name = comp["asset"]
+        desc = comp.get("description", "")
+        rel = fetch_json(f"https://api.github.com/repos/{repo}/releases/latest")
+        tag = rel["tag_name"]
+        dl_url = None
+        for a in rel.get("assets", []):
+            if a["name"] == asset_name:
+                dl_url = a["browser_download_url"]
+                break
+        if not dl_url:
+            print(f"ERROR: Companion asset {asset_name} not found in {repo}@{tag}", file=sys.stderr)
+            return 1
+        out_zip = DIST_DIR / asset_name
+        print(f"Fetching companion {repo}@{tag} ({asset_name})...")
+        download_file(dl_url, out_zip)
+        with zipfile.ZipFile(out_zip, "r") as zf:
+            names = zf.namelist()
+            assert any(n == "plugin.json" or n.endswith("/plugin.json") for n in names), (
+                f"{asset_name} missing plugin.json"
+            )
+        companion_lines.append(
+            f"- **`{asset_name}`** (`{out_zip.stat().st_size / 1024:.1f} KiB`, from "
+            f"[{repo}@{tag}](https://github.com/{repo}/releases/tag/{tag})) — {desc}"
+        )
+
     manifest_text = (
         "## Included Upstream Releases\n\n"
         "| Repository | Version | Themes |\n"
         "| --- | --- | --- |\n"
         + "\n".join(manifest_rows)
         + f"\n\n**Total:** {total_themes} themes, {total_assets} animated SVG wallpapers "
-        f"(`{ZIP_PATH.stat().st_size / 1024:.1f} KiB` zip).\n"
+        f"(`{ZIP_PATH.stat().st_size / 1024:.1f} KiB` zip).\n\n"
+        "## Companion Plugins\n\n"
+        + "\n".join(companion_lines)
+        + "\n"
     )
     MANIFEST_MD.write_text(manifest_text, encoding="utf-8")
     shutil.rmtree(tmp_dir)
