@@ -1,0 +1,12 @@
+{
+  "plugins": [
+    { "repo": "devicenul/mordor-agy-theme", "asset": "mordor-plains-theme.zip" },
+    { "repo": "devicenul/shire-theme-agy", "asset": "shire-theme.zip" },
+    { "repo": "devicenul/rivendell-agy-theme", "asset": "rivendell-theme.zip" },
+    { "repo": "devicenul/minas-tirith-agy-theme", "asset": "minas-tirith-theme.zip" },
+    { "repo": "devicenul/lothlorien-agy-theme", "asset": "lothlorien-theme.zip" },
+    { "repo": "devicenul/moria-agy-theme", "asset": "moria-theme.zip" },
+    { "repo": "devicenul/grey-havens-agy-theme", "asset": "grey-havens-theme.zip" },
+    { "repo": "devicenul/isengard-agy-theme", "asset": "isengard-theme.zip" }
+  ]
+}
