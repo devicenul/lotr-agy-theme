@@ -145,6 +145,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "poolMode": "all",
     "enabledThemes": [],
     "respectSystemTheme": True,
+    "calmChat": False,
     "favorites": [],
     "updateCheckIntervalHours": 12,
 }
@@ -416,6 +417,9 @@ def sanitize_settings(raw: dict[str, Any] | None) -> dict[str, Any]:
 
     if "respectSystemTheme" in raw and isinstance(raw["respectSystemTheme"], bool):
         s["respectSystemTheme"] = raw["respectSystemTheme"]
+
+    if "calmChat" in raw and isinstance(raw["calmChat"], bool):
+        s["calmChat"] = raw["calmChat"]
 
     if "favorites" in raw:
         s["favorites"] = _dedupe_str_list(raw["favorites"])
@@ -1058,7 +1062,24 @@ class ThemeRotatorEngine:
             ext = src_path.suffix.lower() or ".svg"
             dest_name = f"slot-{slot_mode}-{surface}-{step}{ext}"
             dest_path = self.assets_dir / dest_name
-            shutil.copyfile(src_path, dest_path)
+            if (
+                surface in ("chat", "chatColumn")
+                and ext == ".svg"
+                and self.settings.get("calmChat", False)
+            ):
+                svg_text = src_path.read_text(encoding="utf-8")
+                calm_style = (
+                    '<style id="lotr-calm-chat-override">'
+                    ".calm-hide{display:none!important;}"
+                    ".calm-only{display:inline!important;}"
+                    "</style>"
+                )
+                close_idx = svg_text.lower().rfind("</svg>")
+                if close_idx != -1:
+                    svg_text = svg_text[:close_idx] + calm_style + svg_text[close_idx:]
+                dest_path.write_text(svg_text, encoding="utf-8")
+            else:
+                shutil.copyfile(src_path, dest_path)
             new_files.add(dest_name)
 
             entry: dict[str, Any] = {"src": f"assets/{dest_name}"}
@@ -1355,6 +1376,7 @@ class ThemeRotatorEngine:
             old_interval = self.settings["intervalMinutes"]
             old_paused = self.settings["paused"]
             old_linked = self._is_linked_mode()
+            old_calm_chat = bool(self.settings.get("calmChat", False))
 
             themes = self.discover_themes()
             old_dark, old_light, old_combined = self._eligible_pools(themes)
@@ -1395,6 +1417,7 @@ class ThemeRotatorEngine:
                 state_dirty = True
 
             # If toggling into/out of linked mode, align slots cleanly if needed
+            slots_reapplied = False
             if self._is_linked_mode() != old_linked and themes:
                 dark_pool, light_pool, combined_pool = self._eligible_pools(themes)
                 if self._is_linked_mode() and combined_pool:
@@ -1403,6 +1426,7 @@ class ThemeRotatorEngine:
                     self._apply_theme_to_slot("dark", match)
                     self._apply_theme_to_slot("light", match)
                     state_dirty = True
+                    slots_reapplied = True
                 elif not self._is_linked_mode():
                     cur_dark = (self.state.get("dark") or {}).get("key")
                     if dark_pool and not any(t["key"] == cur_dark for t in dark_pool):
@@ -1411,6 +1435,16 @@ class ThemeRotatorEngine:
                     if light_pool and not any(t["key"] == cur_light for t in light_pool):
                         self._apply_theme_to_slot("light", light_pool[0])
                     state_dirty = True
+                    slots_reapplied = True
+
+            # If toggling Calm Chat mode, immediately re-apply active slots so chat wallpapers refresh
+            if bool(self.settings.get("calmChat", False)) != old_calm_chat and not slots_reapplied and themes:
+                by_key = {t["key"]: t for t in themes}
+                for slot_name in ("dark", "light"):
+                    cur_key = (self.state.get(slot_name) or {}).get("key")
+                    if cur_key and cur_key in by_key:
+                        self._apply_theme_to_slot(slot_name, by_key[cur_key])
+                        state_dirty = True
 
             if state_dirty or self.state.get("linkedMode") != self._is_linked_mode() or self.state.get("paused") != self.settings["paused"]:
                 self._save_state()
@@ -1737,6 +1771,10 @@ class StdioMCPServer:
                 "type": "boolean",
                 "description": "When using a custom pool, keep Dark/Light slots strictly matched to system mode (true) or allow both slots to mix Light & Dark themes (false).",
             },
+            "calmChat": {
+                "type": "boolean",
+                "description": "When true, hides hero/accent animations on Chat wallpapers for minimal distraction (default: false).",
+            },
             "enabledThemes": {
                 "type": "array",
                 "items": {"type": "string"},
@@ -1807,7 +1845,7 @@ class StdioMCPServer:
             {
                 "name": "configure_rotator",
                 "title": "Configure LotR Theme Rotator",
-                "description": "Update LotR Theme Rotator settings (interval, pause/resume, order mode, pool mode, respect system theme, custom theme list, favorites, or update check frequency).",
+                "description": "Update LotR Theme Rotator settings (interval, pause/resume, order mode, pool mode, respect system theme, calm chat mode, custom theme list, favorites, or update check frequency).",
                 "inputSchema": {
                     "type": "object",
                     "properties": settings_props,

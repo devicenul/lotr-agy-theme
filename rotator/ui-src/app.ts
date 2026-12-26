@@ -50,6 +50,7 @@ interface RotatorSettings {
   poolMode: "all" | "custom";
   enabledThemes: string[];
   respectSystemTheme: boolean;
+  calmChat?: boolean;
   favorites?: string[];
   updateCheckIntervalHours?: number;
 }
@@ -141,7 +142,7 @@ let errorText: string | null = null;
 let clockOffsetSec = 0;
 let autoRefreshPending = false;
 
-const app = new App({ name: "LotR Theme Rotator", version: "1.4.0" }, {});
+const app = new App({ name: "LotR Theme Rotator", version: "1.5.0" }, {});
 
 const HEADER_ICON_SVG = `<svg class="header-icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="20" height="20" aria-hidden="true">
   <defs>
@@ -898,6 +899,19 @@ function render(): void {
             `
           ).join("")}
         </div>
+
+        <div class="toggle-row">
+          <div class="toggle-copy">
+            <span class="toggle-label">Calm Chat mode</span>
+            <span class="toggle-desc">Hide hero &amp; accent animations on Chat wallpapers for minimal distraction (off by default).</span>
+          </div>
+          <label class="switch">
+            <input type="checkbox" data-action="toggle-calm-chat" aria-label="Calm Chat mode" ${
+              settings.calmChat ? "checked" : ""
+            } ${busy ? "disabled" : ""} />
+            <span class="slider"></span>
+          </label>
+        </div>
       </div>
     </section>
 
@@ -1016,6 +1030,8 @@ function bindEvents(): void {
         const checked = (el as HTMLInputElement).checked;
         if (action === "toggle-respect-system") {
           void callTool("app_update_settings", { respectSystemTheme: checked });
+        } else if (action === "toggle-calm-chat") {
+          void callTool("app_update_settings", { calmChat: checked });
         } else if (action === "toggle-theme") {
           const key = el.dataset.key || "";
           const baseList =

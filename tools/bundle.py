@@ -181,6 +181,12 @@ def validate_svg(label: str, raw: bytes, errors: list[str]) -> None:
             errors.append(f"{label}: disallowed <foreignObject> element")
         if tag_local == "style" and elem.text and STYLE_EXTERNAL_URL_RE.search(elem.text):
             errors.append(f"{label}: disallowed external or unsafe url() in <style>")
+        if tag_local == "mask" and elem.attrib.get("maskUnits") != "userSpaceOnUse":
+            mask_id = elem.attrib.get("id", "<unnamed>")
+            errors.append(
+                f"{label}: <mask id={mask_id!r}> must specify maskUnits='userSpaceOnUse' "
+                "(default objectBoundingBox clips animated elements)"
+            )
         for attr_name, attr_val in elem.attrib.items():
             attr_local = attr_name.rsplit("}", 1)[-1]
             attr_lower = attr_local.lower()
