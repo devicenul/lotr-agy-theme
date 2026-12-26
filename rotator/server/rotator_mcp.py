@@ -57,6 +57,10 @@ LOTR_PLUGIN_DIRS = {
     "grey-havens",
     "isengard",
     "hobbit-hole",
+    "edoras",
+    "edoras-theme",
+    "argonath",
+    "argonath-theme",
 }
 
 # Canonical realm slug -> display name
@@ -66,6 +70,8 @@ REALM_DISPLAY_NAMES: dict[str, str] = {
     "rivendell": "Rivendell",
     "moria": "Mines of Moria",
     "lothlorien": "Lothlórien",
+    "argonath": "The Argonath",
+    "edoras": "Edoras",
     "isengard": "Isengard",
     "minas-tirith": "Minas Tirith",
     "mordor": "Plains of Mordor",
@@ -81,6 +87,12 @@ REALM_ALIASES: dict[str, str] = {
     "moria": "moria",
     "mines-of-moria": "moria",
     "lothlorien": "lothlorien",
+    "argonath": "argonath",
+    "argonath-theme": "argonath",
+    "the-argonath": "argonath",
+    "edoras": "edoras",
+    "edoras-theme": "edoras",
+    "meduseld": "edoras",
     "isengard": "isengard",
     "minas-tirith": "minas-tirith",
     "mordor": "mordor",
@@ -95,6 +107,8 @@ JOURNEY_ORDER: tuple[str, ...] = (
     "rivendell",
     "moria",
     "lothlorien",
+    "argonath",
+    "edoras",
     "isengard",
     "minas-tirith",
     "mordor",
@@ -104,11 +118,11 @@ JOURNEY_ORDER: tuple[str, ...] = (
 # Circadian (Time-of-Day) windows: (start_hour_inclusive, end_hour_exclusive, name, realms, preferred_mode)
 CIRCADIAN_WINDOWS: tuple[tuple[int, int, str, tuple[str, ...], str], ...] = (
     (5, 7, "Dawn", ("grey-havens", "shire"), "light"),
-    (7, 11, "Morning", ("shire", "hobbit-hole"), "light"),
-    (11, 14, "Midday", ("minas-tirith", "isengard"), "light"),
-    (14, 18, "Afternoon", ("rivendell", "lothlorien"), "light"),
-    (18, 20, "Twilight", ("rivendell", "lothlorien", "grey-havens"), "dark"),
-    (20, 23, "Night", ("hobbit-hole", "shire", "minas-tirith"), "dark"),
+    (7, 11, "Morning", ("shire", "hobbit-hole", "edoras"), "light"),
+    (11, 14, "Midday", ("minas-tirith", "edoras", "argonath", "isengard"), "light"),
+    (14, 18, "Afternoon", ("rivendell", "lothlorien", "argonath"), "light"),
+    (18, 20, "Twilight", ("rivendell", "lothlorien", "argonath", "grey-havens"), "dark"),
+    (20, 23, "Night", ("hobbit-hole", "shire", "edoras", "minas-tirith"), "dark"),
     (23, 24, "Deep Night", ("moria", "isengard", "mordor"), "dark"),
     (0, 5, "Deep Night", ("moria", "isengard", "mordor"), "dark"),
 )

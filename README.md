@@ -2,7 +2,7 @@
 
 *One bundle to rule them all — and in the IDE bind them.*
 
-This repo pulls the latest releases from all **9 animated Middle-earth Antigravity theme repos** (**16 Light & Dark themes** total) into a single ready-to-install zip, and ships alongside two optional companion plugins: **LotR Theme Rotator** and **Middle-earth Ambience**.
+This repo pulls the latest releases from all **11 animated Middle-earth Antigravity theme repos** (**20 Light & Dark themes** total) into a single ready-to-install zip, and ships alongside two optional companion plugins: **LotR Theme Rotator** and **Middle-earth Ambience**.
 
 ## Gallery of Middle-earth
 
@@ -17,6 +17,8 @@ This repo pulls the latest releases from all **9 animated Middle-earth Antigravi
 | **Mines of Moria** | <img src="https://raw.githubusercontent.com/devicenul/moria-agy-theme/main/docs/preview-dark.jpg" width="320" alt="Mines of Moria" /> | **Dark only** *(three miles underground — moonbeams & a faint Balrog glow)*<br/>[devicenul/moria-agy-theme](https://github.com/devicenul/moria-agy-theme) |
 | **The Grey Havens** | <img src="https://raw.githubusercontent.com/devicenul/grey-havens-agy-theme/main/docs/preview-light.jpg" width="156" alt="Grey Havens Light" /> <img src="https://raw.githubusercontent.com/devicenul/grey-havens-agy-theme/main/docs/preview-dark.jpg" width="156" alt="Grey Havens Dark" /> | **Light & Dark** *(white swan-ships at anchor, harbour ripples & starlight mist)*<br/>[devicenul/grey-havens-agy-theme](https://github.com/devicenul/grey-havens-agy-theme) |
 | **Isengard** | <img src="https://raw.githubusercontent.com/devicenul/isengard-agy-theme/main/docs/preview-light.jpg" width="156" alt="Isengard Light" /> <img src="https://raw.githubusercontent.com/devicenul/isengard-agy-theme/main/docs/preview-dark.jpg" width="156" alt="Isengard Dark" /> | **Light & Dark** *(pre-war green gardens by day, industrial war-pits & torches by night)*<br/>[devicenul/isengard-agy-theme](https://github.com/devicenul/isengard-agy-theme) |
+| **Edoras — Meduseld** | <img src="https://raw.githubusercontent.com/devicenul/edoras-agy-theme/main/docs/preview-light.jpg" width="156" alt="Edoras Light" /> <img src="https://raw.githubusercontent.com/devicenul/edoras-agy-theme/main/docs/preview-dark.jpg" width="156" alt="Edoras Dark" /> | **Light & Dark** *(Golden Hall on the windswept hill, banners of Rohan & hearth-lit night)*<br/>[devicenul/edoras-agy-theme](https://github.com/devicenul/edoras-agy-theme) |
+| **The Argonath — River Anduin** | <img src="https://raw.githubusercontent.com/devicenul/argonath-agy-theme/main/docs/preview-light.jpg" width="156" alt="The Argonath Light" /> <img src="https://raw.githubusercontent.com/devicenul/argonath-agy-theme/main/docs/preview-dark.jpg" width="156" alt="The Argonath Dark" /> | **Light & Dark** *(colossal stone kings over the rushing gorge, drifting mist & moonlit river)*<br/>[devicenul/argonath-agy-theme](https://github.com/devicenul/argonath-agy-theme) |
 
 ---
 
@@ -50,7 +52,7 @@ Every GitHub Release attaches **three** ready-to-unzip plugins — install just 
 ## How to Install
 
 1. Grab the zip(s) you want from the [Releases](https://github.com/devicenul/lotr-agy-theme/releases) page:
-   - **`lotr-themes.zip`** — All 9 Middle-earth locations (16 Light & Dark themes)
+   - **`lotr-themes.zip`** — All 11 Middle-earth locations (20 Light & Dark themes)
    - **`lotr-theme-rotator.zip`** *(optional)* — **LotR Theme Rotator**
    - **`lotr-ambience.zip`** *(optional)* — **Middle-earth Ambience**
 2. Unzip them into `~/.gemini/config/plugins/` so you end up with `lotr-themes/`, `lotr-theme-rotator/`, and/or `lotr-ambience/`.
@@ -65,7 +67,7 @@ Every GitHub Release attaches **three** ready-to-unzip plugins — install just 
 
 ## Building Locally
 
-Zero duplicated artwork lives in this repo. `tools/bundle.py` pulls the latest release zips from `sources.json`, merges the 9 theme packs into `dist/lotr-themes.zip`, packages `dist/lotr-theme-rotator.zip`, fetches `dist/lotr-ambience.zip`, and validates every manifest, SVG, and wallpaper path using only Python 3's standard library:
+Zero duplicated artwork lives in this repo. `tools/bundle.py` pulls the latest release zips from `sources.json`, merges the 11 theme packs into `dist/lotr-themes.zip`, packages `dist/lotr-theme-rotator.zip`, fetches `dist/lotr-ambience.zip`, and validates every manifest, SVG, and wallpaper path using only Python 3's standard library:
 
 ```bash
 python3 -B tools/bundle.py

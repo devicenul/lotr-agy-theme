@@ -8,7 +8,9 @@
     { "repo": "devicenul/moria-agy-theme", "asset": "moria-theme.zip" },
     { "repo": "devicenul/grey-havens-agy-theme", "asset": "grey-havens-theme.zip" },
     { "repo": "devicenul/isengard-agy-theme", "asset": "isengard-theme.zip" },
-    { "repo": "devicenul/hobbit-hole-agy-theme", "asset": "hobbit-hole-theme.zip" }
+    { "repo": "devicenul/hobbit-hole-agy-theme", "asset": "hobbit-hole-theme.zip" },
+    { "repo": "devicenul/edoras-agy-theme", "asset": "edoras-theme.zip" },
+    { "repo": "devicenul/argonath-agy-theme", "asset": "argonath-theme.zip" }
   ],
   "companions": [
     {
