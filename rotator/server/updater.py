@@ -10,10 +10,12 @@ without touching user configuration or state.
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import json
 import os
 import re
+import secrets
 import shutil
 import stat
 import sys
@@ -117,8 +119,31 @@ def atomic_write_json(path: Path, data: Any) -> None:
         raise
 
 
+def validate_release_url(url: Any) -> str | None:
+    """Return sanitized GitHub release URL iff it matches ^https://github.com/ on port 443, else None."""
+    if not isinstance(url, str):
+        return None
+    cleaned = url.strip()
+    if not re.match(r"^https://github\.com/", cleaned):
+        return None
+    parsed = urllib.parse.urlparse(cleaned)
+    if parsed.scheme.lower() != "https":
+        return None
+    if parsed.username or parsed.password:
+        return None
+    if (parsed.hostname or "").lower() != "github.com":
+        return None
+    try:
+        port = parsed.port
+    except ValueError:
+        return None
+    if port not in (None, 443):
+        return None
+    return cleaned
+
+
 def validate_download_url(url: str) -> str:
-    """Enforce strict HTTPS allowlist for release asset downloads."""
+    """Enforce strict HTTPS allowlist (default port 443 only) for release asset downloads."""
     if not isinstance(url, str) or not url.strip():
         raise ValueError("Download URL must be a non-empty string")
     parsed = urllib.parse.urlparse(url.strip())
@@ -126,6 +151,12 @@ def validate_download_url(url: str) -> str:
         raise ValueError(f"Disallowed URL scheme {parsed.scheme!r}; only https is permitted")
     if parsed.username or parsed.password:
         raise ValueError("Credentials in download URL are not permitted")
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError(f"Invalid port in download URL: {exc}") from exc
+    if port not in (None, 443):
+        raise ValueError(f"Disallowed port {port!r} in download URL; only 443 is permitted")
     host = (parsed.hostname or "").lower()
     if host not in ALLOWED_DOWNLOAD_HOSTS:
         raise ValueError(
@@ -260,6 +291,18 @@ def validate_and_extract_zip(zip_path: Path, target: str, dest_dir: Path) -> dic
     return manifest_data
 
 
+def _remove_path_no_follow(path: Path, *, ignore_errors: bool = False) -> None:
+    """Remove a file, symlink (without following it), or directory tree."""
+    try:
+        if path.is_symlink() or path.is_file():
+            path.unlink()
+        elif path.exists():
+            shutil.rmtree(path, ignore_errors=ignore_errors)
+    except OSError:
+        if not ignore_errors:
+            raise
+
+
 def atomic_swap_directory(
     target_dir: Path,
     new_dir: Path,
@@ -269,23 +312,32 @@ def atomic_swap_directory(
 ) -> None:
     """Atomically replace `target_dir` with `new_dir` via a backup path, with auto-rollback.
 
+    Never follows symlinks via `.resolve()`, and handles both live and broken symlinks cleanly.
+
     Steps:
-      1. If `target_dir` exists: `replace_fn(target_dir, bak_dir)`
+      1. If `target_dir` exists (or is a symlink): `replace_fn(target_dir, bak_dir)`
       2. `replace_fn(new_dir, target_dir)`
       3. On failure in step 2: roll back `bak_dir` -> `target_dir` and re-raise.
       4. On success: remove `bak_dir`.
     """
-    had_existing = target_dir.exists()
+    if new_dir.is_symlink():
+        raise ValueError(f"Staging directory must not be a symlink: {new_dir}")
+
+    had_existing = target_dir.exists() or target_dir.is_symlink()
     moved_to_bak = False
     try:
         if had_existing:
-            if bak_dir.exists():
-                shutil.rmtree(bak_dir)
+            if bak_dir.exists() or bak_dir.is_symlink():
+                _remove_path_no_follow(bak_dir)
             replace_fn(target_dir, bak_dir)
             moved_to_bak = True
         replace_fn(new_dir, target_dir)
     except Exception:
-        if moved_to_bak and bak_dir.exists() and not target_dir.exists():
+        if (
+            moved_to_bak
+            and (bak_dir.exists() or bak_dir.is_symlink())
+            and not (target_dir.exists() or target_dir.is_symlink())
+        ):
             try:
                 os.replace(bak_dir, target_dir)
             except OSError as rb_exc:
@@ -293,12 +345,12 @@ def atomic_swap_directory(
                     f"[lotr-theme-rotator] Rollback failed for {target_dir}: {rb_exc}",
                     file=sys.stderr,
                 )
-        if new_dir.exists():
-            shutil.rmtree(new_dir, ignore_errors=True)
+        if new_dir.exists() or new_dir.is_symlink():
+            _remove_path_no_follow(new_dir, ignore_errors=True)
         raise
     else:
-        if moved_to_bak and bak_dir.exists():
-            shutil.rmtree(bak_dir, ignore_errors=True)
+        if moved_to_bak and (bak_dir.exists() or bak_dir.is_symlink()):
+            _remove_path_no_follow(bak_dir, ignore_errors=True)
 
 
 class PluginUpdater:
@@ -321,6 +373,8 @@ class PluginUpdater:
         self.retry_backoff_base = float(retry_backoff_base)
         self._urlopen_fn = urlopen_fn
         self._lock = threading.RLock()
+        self._check_lock = threading.RLock()
+        self._pull_lock = threading.RLock()
         self._last_pull: dict[str, Any] | None = None
 
     def _empty_cache(self) -> dict[str, Any]:
@@ -346,6 +400,7 @@ class PluginUpdater:
                                 cache[key] = raw[key]
                         if not isinstance(cache.get("assets"), dict):
                             cache["assets"] = {}
+                        cache["releaseUrl"] = validate_release_url(cache.get("releaseUrl"))
                 except Exception:
                     pass
             return cache
@@ -401,6 +456,7 @@ class PluginUpdater:
                     installed
                     and installed_ver
                     and latest_ver
+                    and asset_available
                     and is_newer_version(latest_ver, installed_ver)
                 )
                 if update_avail:
@@ -438,75 +494,76 @@ class PluginUpdater:
         min_interval_hours: int | float = 12,
     ) -> dict[str, Any]:
         """Check GitHub Releases for a newer version using conditional ETag requests."""
-        now = time.time()
-        cache = self.load_cache()
-        if not force and not self.is_check_due(min_interval_hours, now=now):
+        with self._check_lock:
+            now = time.time()
+            cache = self.load_cache()
+            if not force and not self.is_check_due(min_interval_hours, now=now):
+                status = self.get_status()
+                status["notModified"] = False
+                status["fromCache"] = True
+                return status
+
+            headers = {
+                "Accept": "application/vnd.github+json",
+                "User-Agent": "lotr-theme-rotator-updater",
+            }
+            if cache.get("etag"):
+                headers["If-None-Match"] = str(cache["etag"])
+
+            req = urllib.request.Request(self.release_api_url, headers=headers)
+            open_fn = self._urlopen_fn or urllib.request.urlopen
+
+            not_modified = False
+            try:
+                with open_fn(req, timeout=HTTP_TIMEOUT_SECONDS) as resp:
+                    resp_headers = getattr(resp, "headers", None)
+                    etag = resp_headers.get("ETag") if resp_headers is not None else None
+                    raw_body = resp.read().decode("utf-8")
+                    data = json.loads(raw_body)
+                    if not isinstance(data, dict):
+                        raise ValueError("Unexpected GitHub release payload")
+
+                    assets_map: dict[str, dict[str, Any]] = {}
+                    target_asset_names = {spec["asset"] for spec in TARGETS.values()}
+                    for asset in data.get("assets") or []:
+                        if not isinstance(asset, dict):
+                            continue
+                        name = str(asset.get("name") or "")
+                        dl_url = str(asset.get("browser_download_url") or "")
+                        if name in target_asset_names and dl_url:
+                            assets_map[name] = {
+                                "name": name,
+                                "url": dl_url,
+                                "size": asset.get("size"),
+                            }
+
+                    cache["etag"] = etag or cache.get("etag")
+                    cache["latestTag"] = data.get("tag_name")
+                    cache["releaseUrl"] = validate_release_url(data.get("html_url"))
+                    cache["publishedAt"] = data.get("published_at")
+                    cache["assets"] = assets_map
+                    cache["lastCheckedEpoch"] = now
+                    cache["lastError"] = None
+                    self.save_cache(cache)
+            except urllib.error.HTTPError as exc:
+                if exc.code == 304:
+                    not_modified = True
+                    cache["lastCheckedEpoch"] = now
+                    cache["lastError"] = None
+                    self.save_cache(cache)
+                else:
+                    cache["lastCheckedEpoch"] = now
+                    cache["lastError"] = f"HTTP {exc.code}: {exc.reason}"
+                    self.save_cache(cache)
+            except Exception as exc:
+                cache["lastCheckedEpoch"] = now
+                cache["lastError"] = str(exc)
+                self.save_cache(cache)
+
             status = self.get_status()
-            status["notModified"] = False
-            status["fromCache"] = True
+            status["notModified"] = not_modified
+            status["fromCache"] = False
             return status
-
-        headers = {
-            "Accept": "application/vnd.github+json",
-            "User-Agent": "lotr-theme-rotator-updater",
-        }
-        if cache.get("etag"):
-            headers["If-None-Match"] = str(cache["etag"])
-
-        req = urllib.request.Request(self.release_api_url, headers=headers)
-        open_fn = self._urlopen_fn or urllib.request.urlopen
-
-        not_modified = False
-        try:
-            with open_fn(req, timeout=HTTP_TIMEOUT_SECONDS) as resp:
-                resp_headers = getattr(resp, "headers", None)
-                etag = resp_headers.get("ETag") if resp_headers is not None else None
-                raw_body = resp.read().decode("utf-8")
-                data = json.loads(raw_body)
-                if not isinstance(data, dict):
-                    raise ValueError("Unexpected GitHub release payload")
-
-                assets_map: dict[str, dict[str, Any]] = {}
-                target_asset_names = {spec["asset"] for spec in TARGETS.values()}
-                for asset in data.get("assets") or []:
-                    if not isinstance(asset, dict):
-                        continue
-                    name = str(asset.get("name") or "")
-                    dl_url = str(asset.get("browser_download_url") or "")
-                    if name in target_asset_names and dl_url:
-                        assets_map[name] = {
-                            "name": name,
-                            "url": dl_url,
-                            "size": asset.get("size"),
-                        }
-
-                cache["etag"] = etag or cache.get("etag")
-                cache["latestTag"] = data.get("tag_name")
-                cache["releaseUrl"] = data.get("html_url")
-                cache["publishedAt"] = data.get("published_at")
-                cache["assets"] = assets_map
-                cache["lastCheckedEpoch"] = now
-                cache["lastError"] = None
-                self.save_cache(cache)
-        except urllib.error.HTTPError as exc:
-            if exc.code == 304:
-                not_modified = True
-                cache["lastCheckedEpoch"] = now
-                cache["lastError"] = None
-                self.save_cache(cache)
-            else:
-                cache["lastCheckedEpoch"] = now
-                cache["lastError"] = f"HTTP {exc.code}: {exc.reason}"
-                self.save_cache(cache)
-        except Exception as exc:
-            cache["lastCheckedEpoch"] = now
-            cache["lastError"] = str(exc)
-            self.save_cache(cache)
-
-        status = self.get_status()
-        status["notModified"] = not_modified
-        status["fromCache"] = False
-        return status
 
     def _download_asset(self, url: str, dest_zip: Path) -> int:
         """Download a release asset with strict HTTPS allowlist, 3x retry, and 25 MiB cap."""
@@ -592,12 +649,19 @@ class PluginUpdater:
         assert last_exc is not None
         raise last_exc
 
-    def _pull_single_target(self, target: str, asset_url: str) -> dict[str, Any]:
+    def _pull_single_target(
+        self,
+        target: str,
+        asset_url: str,
+        *,
+        swap_lock: Any = None,
+    ) -> dict[str, Any]:
         spec = TARGETS[target]
         target_dir = self.plugins_dir / spec["dir"]
         pid = os.getpid()
-        new_dir = self.plugins_dir / f"{spec['dir']}.new.{pid}"
-        bak_dir = self.plugins_dir / f"{spec['dir']}.bak.{pid}"
+        nonce = secrets.token_hex(4)
+        new_dir = self.plugins_dir / f".{spec['dir']}.new.{pid}.{nonce}"
+        bak_dir = self.plugins_dir / f".{spec['dir']}.bak.{pid}.{nonce}"
 
         self.plugins_dir.mkdir(parents=True, exist_ok=True)
         staging_dir = Path(tempfile.mkdtemp(prefix=f".lotr-update-{target}-"))
@@ -605,11 +669,13 @@ class PluginUpdater:
             zip_path = staging_dir / spec["asset"]
             size_bytes = self._download_asset(asset_url, zip_path)
 
-            if new_dir.exists():
-                shutil.rmtree(new_dir)
+            if new_dir.exists() or new_dir.is_symlink():
+                _remove_path_no_follow(new_dir)
             manifest = validate_and_extract_zip(zip_path, target, new_dir)
 
-            atomic_swap_directory(target_dir, new_dir, bak_dir)
+            lock_ctx = swap_lock if swap_lock is not None else contextlib.nullcontext()
+            with lock_ctx:
+                atomic_swap_directory(target_dir, new_dir, bak_dir)
             return {
                 "target": target,
                 "version": str(manifest.get("version") or ""),
@@ -618,14 +684,15 @@ class PluginUpdater:
             }
         finally:
             shutil.rmtree(staging_dir, ignore_errors=True)
-            if new_dir.exists():
-                shutil.rmtree(new_dir, ignore_errors=True)
+            if new_dir.exists() or new_dir.is_symlink():
+                _remove_path_no_follow(new_dir, ignore_errors=True)
 
     def pull_update(
         self,
         target: str = "all",
         *,
         force_refresh: bool = False,
+        swap_lock: Any = None,
     ) -> dict[str, Any]:
         """Download, validate, and atomically install updates for target plugin(s)."""
         if target not in ("lotr-themes", "lotr-theme-rotator", "all"):
@@ -633,57 +700,60 @@ class PluginUpdater:
                 f"Invalid update target {target!r}; expected 'lotr-themes', 'lotr-theme-rotator', or 'all'"
             )
 
-        cache = self.load_cache()
-        if force_refresh or not cache.get("assets"):
-            self.check_for_updates(force=True)
+        with self._pull_lock:
             cache = self.load_cache()
+            if force_refresh or not cache.get("assets"):
+                self.check_for_updates(force=True)
+                cache = self.load_cache()
 
-        assets = cache.get("assets") if isinstance(cache.get("assets"), dict) else {}
-        status_before = self.get_status()
+            assets = cache.get("assets") if isinstance(cache.get("assets"), dict) else {}
+            status_before = self.get_status()
 
-        if target == "all":
-            targets_to_pull = [
-                t
-                for t in ("lotr-themes", "lotr-theme-rotator")
-                if status_before["targets"][t]["updateAvailable"]
-            ]
-            # If none flagged as newer, pull whichever targets are installed & have assets
-            if not targets_to_pull:
+            if target == "all":
                 targets_to_pull = [
                     t
                     for t in ("lotr-themes", "lotr-theme-rotator")
-                    if status_before["targets"][t]["installed"]
-                    and status_before["targets"][t]["assetAvailable"]
+                    if status_before["targets"][t]["updateAvailable"]
                 ]
-        else:
-            targets_to_pull = [target]
+                # If none flagged as newer, pull whichever targets are installed & have assets
+                if not targets_to_pull:
+                    targets_to_pull = [
+                        t
+                        for t in ("lotr-themes", "lotr-theme-rotator")
+                        if status_before["targets"][t]["installed"]
+                        and status_before["targets"][t]["assetAvailable"]
+                    ]
+            else:
+                targets_to_pull = [target]
 
-        results: list[dict[str, Any]] = []
-        for t in targets_to_pull:
-            asset_name = TARGETS[t]["asset"]
-            asset_info = assets.get(asset_name)
-            asset_url = (
-                asset_info.get("url") if isinstance(asset_info, dict) else None
-            )
-            if not asset_url:
-                raise ValueError(
-                    f"Release asset {asset_name!r} not found in latest release metadata"
+            results: list[dict[str, Any]] = []
+            for t in targets_to_pull:
+                asset_name = TARGETS[t]["asset"]
+                asset_info = assets.get(asset_name)
+                asset_url = (
+                    asset_info.get("url") if isinstance(asset_info, dict) else None
                 )
-            results.append(self._pull_single_target(t, str(asset_url)))
+                if not asset_url:
+                    raise ValueError(
+                        f"Release asset {asset_name!r} not found in latest release metadata"
+                    )
+                results.append(
+                    self._pull_single_target(t, str(asset_url), swap_lock=swap_lock)
+                )
 
-        updated_names = [r["target"] for r in results]
-        pull_record = {
-            "target": target,
-            "updated": updated_names,
-            "requiresReload": "lotr-theme-rotator" in updated_names,
-            "themesUpdated": "lotr-themes" in updated_names,
-            "results": results,
-            "at": utc_iso(),
-        }
-        with self._lock:
-            self._last_pull = pull_record
+            updated_names = [r["target"] for r in results]
+            pull_record = {
+                "target": target,
+                "updated": updated_names,
+                "requiresReload": "lotr-theme-rotator" in updated_names,
+                "themesUpdated": "lotr-themes" in updated_names,
+                "results": results,
+                "at": utc_iso(),
+            }
+            with self._lock:
+                self._last_pull = pull_record
 
-        return {
-            **pull_record,
-            "status": self.get_status(),
-        }
+            return {
+                **pull_record,
+                "status": self.get_status(),
+            }

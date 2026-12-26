@@ -42,7 +42,7 @@ Every GitHub Release attaches **three** ready-to-unzip plugins — install just 
     </td>
     <td>
       <strong>Middle-earth Ambience</strong> (<code>lotr-ambience.zip</code> — from <a href="https://github.com/devicenul/lotr-ambience-agy">devicenul/lotr-ambience-agy</a>)<br/>
-      Subtle, barely-there procedural Web Audio soundscapes crafted for all 16 Light &amp; Dark variants — 6 randomized ambient sounds per scene plus occasional 15–20s modal musical vignettes. Automatically follows <strong>LotR Theme Rotator</strong> and crossfades smoothly over 4 seconds whenever the realm changes.
+      Subtle, barely-there procedural Web Audio soundscapes crafted for all 20 Light &amp; Dark variants — 8 randomized ambient sounds per scene plus occasional 15–20s modal musical vignettes. Automatically follows <strong>LotR Theme Rotator</strong> and crossfades smoothly over 4 seconds whenever the realm changes.
     </td>
   </tr>
 </table>

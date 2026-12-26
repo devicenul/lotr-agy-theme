@@ -102,6 +102,7 @@ REALM_ALIASES: dict[str, str] = {
     "edoras": "edoras",
     "edoras-theme": "edoras",
     "meduseld": "edoras",
+    "rohan": "edoras",
     "isengard": "isengard",
     "minas-tirith": "minas-tirith",
     "mordor": "mordor",
@@ -188,7 +189,7 @@ def migrate_config_dict(
     """
     result = dict(data)
     raw_ver = result.get("schemaVersion", 0)
-    if isinstance(raw_ver, int) and not isinstance(raw_ver, bool):
+    if isinstance(raw_ver, int) and not isinstance(raw_ver, bool) and raw_ver >= 0:
         ver = raw_ver
     else:
         ver = 0
@@ -573,6 +574,12 @@ class ThemeRotatorEngine:
         # Collect candidate plugin entries first so we can sort by deterministic precedence.
         candidates: list[tuple[int, tuple[int, int, int], str, Path, Path, dict[str, Any], str]] = []
         for entry in self.plugins_root.iterdir():
+            if (
+                entry.name.startswith(".")
+                or ".new." in entry.name
+                or ".bak." in entry.name
+            ):
+                continue
             if not entry.is_dir():
                 continue
             try:
@@ -1458,8 +1465,67 @@ class ThemeRotatorEngine:
         self.updater.check_for_updates(force=force, min_interval_hours=interval_h)
         return self.get_payload()
 
+    def _reapply_active_slots_locked(
+        self, themes: list[dict[str, Any]] | None = None
+    ) -> None:
+        """Re-apply currently active Dark/Light slots after a rotator plugin directory swap
+        so wallpapers and rotator-*.json are immediately restored instead of blank placeholders."""
+        self.themes_dir.mkdir(parents=True, exist_ok=True)
+        self.assets_dir.mkdir(parents=True, exist_ok=True)
+        if themes is None:
+            themes = self.discover_themes()
+        if not themes:
+            return
+        by_key = {t["key"]: t for t in themes}
+        by_id = {t["id"].lower(): t for t in themes}
+
+        def _resolve(slot_info: Any) -> dict[str, Any] | None:
+            if not isinstance(slot_info, dict):
+                return None
+            key = slot_info.get("key")
+            if isinstance(key, str) and key in by_key:
+                return by_key[key]
+            tid = slot_info.get("id")
+            if isinstance(tid, str) and tid.lower() in by_id:
+                return by_id[tid.lower()]
+            if isinstance(key, str):
+                fallback_id = key.split("/", 1)[-1].lower()
+                return by_id.get(fallback_id)
+            return None
+
+        reapplied_dark = False
+        reapplied_light = False
+        dark_theme = _resolve(self.state.get("dark"))
+        if dark_theme is not None:
+            self._apply_theme_to_slot("dark", dark_theme)
+            reapplied_dark = True
+        light_theme = _resolve(self.state.get("light"))
+        if light_theme is not None:
+            self._apply_theme_to_slot("light", light_theme)
+            reapplied_light = True
+
+        if not reapplied_dark or not reapplied_light:
+            missing_slot = (
+                "both"
+                if (not reapplied_dark and not reapplied_light)
+                else ("dark" if not reapplied_dark else "light")
+            )
+            self._rotate_locked(
+                slot=missing_slot,
+                themes=themes,
+                record_history=False,
+                respect_pins=False,
+                force_apply=True,
+            )
+        else:
+            self._save_state()
+            self._cond.notify_all()
+
     def pull_plugin_update(self, target: str = "all") -> dict[str, Any]:
-        self.updater.pull_update(target=target)
+        pull_res = self.updater.pull_update(target=target, swap_lock=self._cond)
+        if "lotr-theme-rotator" in (pull_res.get("updated") or []):
+            with self._cond:
+                self._reapply_active_slots_locked()
         return self.get_payload()
 
     def _maybe_trigger_background_update_check(self) -> None:
@@ -1502,6 +1568,47 @@ class ThemeRotatorEngine:
             return 0.0
         rem = (float(last_checked) + interval_h * 3600.0) - time.time()
         return max(0.0, rem)
+
+    def format_update_status_text(self, payload: dict[str, Any]) -> str:
+        upd = payload.get("updates") or {}
+        repo = upd.get("repo") or plugin_updater.REPO
+        latest = upd.get("latestTag") or "unknown"
+        err = upd.get("lastError")
+        lines = [f"LotR Plugin Updates ({repo}) — Latest release: {latest}"]
+        if err:
+            lines.append(f"• Last error: {err}")
+        targets = upd.get("targets") or {}
+        for name in ("lotr-themes", "lotr-theme-rotator"):
+            info = targets.get(name) or {}
+            if not info.get("installed"):
+                lines.append(f"• {name}: not installed")
+            else:
+                inst = info.get("installedVersion") or "unknown"
+                if info.get("updateAvailable"):
+                    lines.append(
+                        f"• {name}: v{inst} → v{info.get('latestVersion') or latest} (update available)"
+                    )
+                else:
+                    lines.append(f"• {name}: v{inst} (up to date)")
+        if upd.get("releaseUrl"):
+            lines.append(f"• Release: {upd['releaseUrl']}")
+        return "\n".join(lines)
+
+    def format_pull_result_text(self, payload: dict[str, Any]) -> str:
+        upd = payload.get("updates") or {}
+        last_pull = upd.get("lastPull") or {}
+        results = last_pull.get("results") or []
+        if not results:
+            return "LotR Plugin Update — No plugin updates were applied."
+        parts = [f"{r['target']} v{r.get('version') or '?'}" for r in results]
+        lines = [f"LotR Plugin Update — Updated: {', '.join(parts)}"]
+        if last_pull.get("themesUpdated"):
+            lines.append("• Theme pack updated and immediately available.")
+        if last_pull.get("requiresReload"):
+            lines.append(
+                "• Active rotator slots were restored. Reload plugins/window to activate the new rotator server code."
+            )
+        return "\n".join(lines)
 
     def format_summary_text(self, payload: dict[str, Any]) -> str:
         st = payload["state"]
@@ -1919,8 +2026,15 @@ class StdioMCPServer:
                 "isError": True,
             }
 
+        if name in ("check_for_updates", "app_check_updates"):
+            summary = self.engine.format_update_status_text(payload)
+        elif name in ("pull_plugin_update", "app_pull_update"):
+            summary = self.engine.format_pull_result_text(payload)
+        else:
+            summary = self.engine.format_summary_text(payload)
+
         return {
-            "content": [{"type": "text", "text": self.engine.format_summary_text(payload)}],
+            "content": [{"type": "text", "text": summary}],
             "structuredContent": payload,
         }
 
