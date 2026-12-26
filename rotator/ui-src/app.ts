@@ -51,6 +51,39 @@ interface RotatorSettings {
   enabledThemes: string[];
   respectSystemTheme: boolean;
   favorites?: string[];
+  updateCheckIntervalHours?: number;
+}
+
+interface UpdateTargetStatus {
+  installed: boolean;
+  installedVersion: string | null;
+  latestVersion: string | null;
+  updateAvailable: boolean;
+  assetAvailable: boolean;
+}
+
+interface UpdatePullRecord {
+  target: string;
+  updated: string[];
+  requiresReload: boolean;
+  themesUpdated: boolean;
+  at: string;
+}
+
+interface UpdatesSummary {
+  repo: string;
+  latestTag: string | null;
+  releaseUrl: string | null;
+  publishedAt: string | null;
+  lastCheckedEpoch: number | null;
+  lastCheckedAt: string | null;
+  lastError: string | null;
+  anyUpdateAvailable: boolean;
+  targets: {
+    "lotr-themes": UpdateTargetStatus;
+    "lotr-theme-rotator": UpdateTargetStatus;
+  };
+  lastPull: UpdatePullRecord | null;
 }
 
 interface RotatorPayload {
@@ -81,10 +114,16 @@ interface RotatorPayload {
     linkedMode: boolean;
     circadianWindow?: string;
   };
+  updates?: UpdatesSummary;
   serverTimeEpoch: number;
 }
 
 const PRESET_INTERVALS = [1, 5, 15, 30, 60];
+const UPDATE_INTERVAL_OPTIONS: Array<{ hours: number; label: string }> = [
+  { hours: 0, label: "Off" },
+  { hours: 24, label: "Daily (24h)" },
+  { hours: 12, label: "2×/day (12h)" },
+];
 const ORDER_OPTIONS: Array<{ value: OrderMode; label: string; title: string }> = [
   { value: "shuffle", label: "Shuffle", title: "Fisher-Yates no-repeat bag (favorites get 2× weight)" },
   { value: "sequential", label: "Sequential", title: "Step through enabled themes in order" },
@@ -145,6 +184,7 @@ function payloadFingerprint(p: RotatorPayload): string {
     settings: p.settings,
     state: p.state,
     stats: p.stats,
+    updates: p.updates,
     themesCount: p.themes.length,
     themeKeys: p.themes.map((t) => t.key),
   });
@@ -420,6 +460,157 @@ function getFilteredThemes(
       t.mode.includes(q)
     );
   });
+}
+
+function formatLastChecked(epoch: number | null | undefined): string {
+  if (!epoch || !Number.isFinite(epoch)) return "Never checked";
+  const nowSec = Date.now() / 1000 + clockOffsetSec;
+  const diff = Math.max(0, Math.floor(nowSec - epoch));
+  if (diff < 60) return "Checked just now";
+  if (diff < 3600) return `Checked ${Math.floor(diff / 60)}m ago`;
+  if (diff < 86400) return `Checked ${Math.floor(diff / 3600)}h ago`;
+  return `Checked ${Math.floor(diff / 86400)}d ago`;
+}
+
+function renderUpdatesCard(
+  settings: RotatorSettings,
+  updates: UpdatesSummary | undefined
+): string {
+  const intervalHours =
+    typeof settings.updateCheckIntervalHours === "number"
+      ? settings.updateCheckIntervalHours
+      : 12;
+
+  const themesTarget = updates?.targets?.["lotr-themes"];
+  const rotatorTarget = updates?.targets?.["lotr-theme-rotator"];
+  const anyUpdate = Boolean(updates?.anyUpdateAvailable);
+  const latestVer =
+    updates?.latestTag?.replace(/^v/i, "") ||
+    themesTarget?.latestVersion ||
+    rotatorTarget?.latestVersion ||
+    null;
+
+  const pullTarget =
+    themesTarget?.updateAvailable && rotatorTarget?.updateAvailable
+      ? "all"
+      : themesTarget?.updateAvailable
+      ? "lotr-themes"
+      : rotatorTarget?.updateAvailable
+      ? "lotr-theme-rotator"
+      : "all";
+
+  const safeReleaseUrl =
+    updates?.releaseUrl && /^https:\/\/github\.com\//i.test(updates.releaseUrl)
+      ? updates.releaseUrl
+      : null;
+
+  const renderTargetRow = (label: string, t: UpdateTargetStatus | undefined): string => {
+    const verText = t?.installed
+      ? t.installedVersion
+        ? `v${escapeHtml(t.installedVersion.replace(/^v/i, ""))}`
+        : "Installed"
+      : "Not installed";
+    let badgeHtml = `<span class="update-status-muted">Up to date</span>`;
+    if (!t?.installed) {
+      badgeHtml = `<span class="update-status-muted">—</span>`;
+    } else if (t.updateAvailable && t.latestVersion) {
+      badgeHtml = `<span class="update-pill">v${escapeHtml(t.latestVersion)} available</span>`;
+    } else if (!updates?.lastCheckedEpoch) {
+      badgeHtml = `<span class="update-status-muted">Unchecked</span>`;
+    }
+    return `
+      <div class="update-target-row">
+        <span class="update-target-name">${escapeHtml(label)}</span>
+        <span class="update-target-ver">${verText}</span>
+        ${badgeHtml}
+      </div>
+    `;
+  };
+
+  let postPullHtml = "";
+  if (updates?.lastPull && updates.lastPull.updated.length > 0) {
+    const notes: string[] = [];
+    if (updates.lastPull.themesUpdated) {
+      notes.push("Middle-earth themes updated — new themes are discovered immediately.");
+    }
+    if (updates.lastPull.requiresReload) {
+      notes.push("Rotator updated — reload Antigravity to activate the new server & UI.");
+    }
+    if (notes.length > 0) {
+      postPullHtml = `<div class="update-notice" role="status">${escapeHtml(notes.join(" "))}</div>`;
+    }
+  }
+
+  const errorHtml = updates?.lastError
+    ? `<div class="update-error" title="${escapeHtml(updates.lastError)}">Check error: ${escapeHtml(
+        updates.lastError
+      )}</div>`
+    : "";
+
+  return `
+    <section class="card updates-card">
+      <div class="card-header">
+        <h2 class="card-title">Updates</h2>
+        <div class="segmented" role="group" aria-label="Automatic update check interval">
+          ${UPDATE_INTERVAL_OPTIONS.map(
+            (opt) => `
+              <button
+                class="${intervalHours === opt.hours ? "active" : ""}"
+                data-busy-disable
+                data-action="set-update-interval"
+                data-hours="${opt.hours}"
+                aria-pressed="${intervalHours === opt.hours ? "true" : "false"}"
+                ${busy ? "disabled" : ""}
+              >${opt.label}</button>
+            `
+          ).join("")}
+        </div>
+      </div>
+
+      <div class="update-targets">
+        ${renderTargetRow("lotr-themes", themesTarget)}
+        ${renderTargetRow("lotr-theme-rotator", rotatorTarget)}
+      </div>
+
+      <div class="update-actions-row">
+        <div class="update-actions-left">
+          <button
+            class="small"
+            data-busy-disable
+            data-action="check-updates"
+            aria-label="Check GitHub Releases for updates now"
+            ${busy ? "disabled" : ""}
+          >Check Now</button>
+          ${
+            anyUpdate && latestVer
+              ? `
+            <span class="update-pill">v${escapeHtml(latestVer)} available</span>
+            <button
+              class="primary small"
+              data-busy-disable
+              data-action="pull-update"
+              data-target="${escapeHtml(pullTarget)}"
+              aria-label="Download and install update"
+              ${busy ? "disabled" : ""}
+            >Pull Update</button>
+            ${
+              safeReleaseUrl
+                ? `<a class="release-notes-link" href="${escapeHtml(
+                    safeReleaseUrl
+                  )}" target="_blank" rel="noopener noreferrer">Release notes ↗</a>`
+                : ""
+            }
+          `
+              : ""
+          }
+        </div>
+        <span class="card-meta">${escapeHtml(formatLastChecked(updates?.lastCheckedEpoch))}</span>
+      </div>
+
+      ${postPullHtml}
+      ${errorHtml}
+    </section>
+  `;
 }
 
 function render(): void {
@@ -784,6 +975,8 @@ function render(): void {
       </div>
     </section>
 
+    ${renderUpdatesCard(settings, payload.updates)}
+
     <div class="hint-footer">
       Select <strong>LotR Theme Rotator</strong> under <strong>Settings &gt; Appearance &gt; Preset</strong>.
       Shortcuts: <kbd>Space</kbd> pause · <kbd>R</kbd>/<kbd>→</kbd> next · <kbd>←</kbd> prev · <kbd>/</kbd> search
@@ -920,6 +1113,16 @@ function bindEvents(): void {
         if (key) {
           void callTool("app_preview_theme", { themeKey: key, slot: "auto" });
         }
+      } else if (action === "set-update-interval") {
+        const hours = Number(el.dataset.hours ?? 12);
+        if (hours === 0 || hours === 12 || hours === 24) {
+          void callTool("app_update_settings", { updateCheckIntervalHours: hours });
+        }
+      } else if (action === "check-updates") {
+        void callTool("app_check_updates", { force: true });
+      } else if (action === "pull-update") {
+        const target = el.dataset.target || "all";
+        void callTool("app_pull_update", { target });
       }
     });
   });

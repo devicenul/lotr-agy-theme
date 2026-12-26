@@ -49,6 +49,7 @@ ROTATOR_REQUIRED_FILES = [
     "assets/.gitkeep",
     "assets/logo.svg",
     "server/rotator_mcp.py",
+    "server/updater.py",
     "ui/app.html",
 ]
 
@@ -282,12 +283,13 @@ def build_rotator_zip() -> int:
             except Exception as exc:
                 errors.append(f"rotator/ui-src/package.json: invalid JSON ({exc})")
 
-    # Validate Python MCP server syntax
-    try:
-        server_src = (ROTATOR_SRC_DIR / "server" / "rotator_mcp.py").read_text(encoding="utf-8")
-        ast.parse(server_src, filename="rotator_mcp.py")
-    except SyntaxError as exc:
-        errors.append(f"rotator/server/rotator_mcp.py: syntax error ({exc})")
+    # Validate Python MCP server & updater syntax
+    for py_rel in ("server/rotator_mcp.py", "server/updater.py"):
+        try:
+            py_src = (ROTATOR_SRC_DIR / py_rel).read_text(encoding="utf-8")
+            ast.parse(py_src, filename=py_rel)
+        except SyntaxError as exc:
+            errors.append(f"rotator/{py_rel}: syntax error ({exc})")
 
     # Validate logo SVG well-formedness, viewBox, security & size
     logo_bytes = (ROTATOR_SRC_DIR / "assets" / "logo.svg").read_bytes()

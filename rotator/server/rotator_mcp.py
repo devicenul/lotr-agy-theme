@@ -22,7 +22,12 @@ import tempfile
 import threading
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
+
+_SERVER_DIR = str(Path(__file__).resolve().parent)
+if _SERVER_DIR not in sys.path:
+    sys.path.insert(0, _SERVER_DIR)
+import updater as plugin_updater  # noqa: E402
 
 SERVER_NAME = "lotr-theme-rotator"
 DEFAULT_PROTOCOL_VERSION = "2024-11-05"
@@ -32,6 +37,10 @@ ROTATOR_LABEL = "LotR Theme Rotator"
 WALLPAPER_SURFACES = ("home", "chat", "chatColumn")
 MAX_HISTORY = 20
 VALID_ORDERS = ("sequential", "shuffle", "circadian", "journey")
+VALID_UPDATE_INTERVAL_HOURS = (0, 12, 24)
+
+SETTINGS_SCHEMA_VERSION = 1
+STATE_SCHEMA_VERSION = 1
 
 
 def _load_plugin_version() -> str:
@@ -128,6 +137,7 @@ CIRCADIAN_WINDOWS: tuple[tuple[int, int, str, tuple[str, ...], str], ...] = (
 )
 
 DEFAULT_SETTINGS: dict[str, Any] = {
+    "schemaVersion": SETTINGS_SCHEMA_VERSION,
     "intervalMinutes": 5,
     "paused": False,
     "order": "sequential",
@@ -135,7 +145,76 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "enabledThemes": [],
     "respectSystemTheme": True,
     "favorites": [],
+    "updateCheckIntervalHours": 12,
 }
+
+
+def _migrate_settings_v0_to_v1(data: dict[str, Any]) -> dict[str, Any]:
+    out = dict(data)
+    out.setdefault("updateCheckIntervalHours", 12)
+    return out
+
+
+def _migrate_state_v0_to_v1(data: dict[str, Any]) -> dict[str, Any]:
+    out = dict(data)
+    out.setdefault("history", [])
+    out.setdefault("pinnedSlots", {"dark": False, "light": False})
+    return out
+
+
+SETTINGS_MIGRATIONS: dict[int, Callable[[dict[str, Any]], dict[str, Any]]] = {
+    0: _migrate_settings_v0_to_v1,
+}
+
+STATE_MIGRATIONS: dict[int, Callable[[dict[str, Any]], dict[str, Any]]] = {
+    0: _migrate_state_v0_to_v1,
+}
+
+
+def migrate_config_dict(
+    data: dict[str, Any],
+    current_version: int,
+    migrations: dict[int, Callable[[dict[str, Any]], dict[str, Any]]],
+    backup_path: Path | None,
+) -> tuple[dict[str, Any], bool]:
+    """Migrate a config/state dict to `current_version`.
+
+    - Reads `data.get("schemaVersion", 0)`.
+    - If `ver < current_version`: writes `<file>.v<ver>.bak` (when `backup_path` exists),
+      applies `migrations[v]` sequentially from `ver` up to `current_version - 1`,
+      stamps `"schemaVersion": current_version`, and returns `(migrated, True)`.
+    - If `ver > current_version`: preserves all unknown keys untouched without clobbering
+      (forward-compatible downgrade safety) and returns `(copy, False)`.
+    """
+    result = dict(data)
+    raw_ver = result.get("schemaVersion", 0)
+    if isinstance(raw_ver, int) and not isinstance(raw_ver, bool):
+        ver = raw_ver
+    else:
+        ver = 0
+
+    if ver > current_version:
+        return result, False
+    if ver == current_version:
+        return result, False
+
+    if backup_path is not None and backup_path.is_file():
+        bak = backup_path.parent / f"{backup_path.name}.v{ver}.bak"
+        try:
+            shutil.copy2(backup_path, bak)
+        except OSError as exc:
+            print(
+                f"[{SERVER_NAME}] Warning: failed to write migration backup {bak}: {exc}",
+                file=sys.stderr,
+            )
+
+    for v in range(ver, current_version):
+        step = migrations.get(v)
+        if step is not None:
+            result = step(dict(result))
+
+    result["schemaVersion"] = current_version
+    return result, True
 
 
 def utc_iso(ts: float | None = None) -> str:
@@ -305,6 +384,15 @@ def sanitize_settings(raw: dict[str, Any] | None) -> dict[str, Any]:
     if not isinstance(raw, dict):
         return s
 
+    # Preserve unknown keys (forward-compatible downgrade safety) and future schemaVersion
+    for k, v in raw.items():
+        if k not in DEFAULT_SETTINGS:
+            s[k] = v
+
+    raw_ver = raw.get("schemaVersion")
+    if isinstance(raw_ver, int) and not isinstance(raw_ver, bool) and raw_ver >= 0:
+        s["schemaVersion"] = raw_ver
+
     if "intervalMinutes" in raw:
         try:
             val = float(raw["intervalMinutes"])
@@ -331,11 +419,26 @@ def sanitize_settings(raw: dict[str, Any] | None) -> dict[str, Any]:
     if "favorites" in raw:
         s["favorites"] = _dedupe_str_list(raw["favorites"])
 
+    if "updateCheckIntervalHours" in raw:
+        raw_hours = raw["updateCheckIntervalHours"]
+        if (
+            isinstance(raw_hours, int)
+            and not isinstance(raw_hours, bool)
+            and raw_hours in VALID_UPDATE_INTERVAL_HOURS
+        ):
+            s["updateCheckIntervalHours"] = raw_hours
+
     return s
 
 
 class ThemeRotatorEngine:
-    def __init__(self, plugin_root: Path, data_dir: Path) -> None:
+    def __init__(
+        self,
+        plugin_root: Path,
+        data_dir: Path,
+        *,
+        update_cache_path: Path | None = None,
+    ) -> None:
         self.plugin_root = plugin_root.resolve()
         self.plugins_root = self.plugin_root.parent
         self.data_dir = data_dir.resolve()
@@ -347,10 +450,17 @@ class ThemeRotatorEngine:
         self._cond = threading.Condition(self.lock)
         self._stopped = False
         self._timer_thread: threading.Thread | None = None
+        self._update_check_lock = threading.Lock()
+        self._update_check_in_flight = False
 
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.themes_dir.mkdir(parents=True, exist_ok=True)
         self.assets_dir.mkdir(parents=True, exist_ok=True)
+
+        self.updater = plugin_updater.PluginUpdater(
+            plugins_dir=self.plugins_root,
+            cache_path=update_cache_path,
+        )
 
         self.settings: dict[str, Any] = self._load_settings()
         self.state: dict[str, Any] = self._load_state()
@@ -359,13 +469,25 @@ class ThemeRotatorEngine:
     def _load_settings(self) -> dict[str, Any]:
         if self.settings_path.is_file():
             raw = parse_jsonc_file(self.settings_path)
-            return sanitize_settings(raw)
+            if isinstance(raw, dict):
+                migrated, did_migrate = migrate_config_dict(
+                    raw,
+                    SETTINGS_SCHEMA_VERSION,
+                    SETTINGS_MIGRATIONS,
+                    self.settings_path,
+                )
+                settings = sanitize_settings(migrated)
+                if did_migrate:
+                    atomic_write_json(self.settings_path, settings)
+                return settings
+            return sanitize_settings(None)
         settings = dict(DEFAULT_SETTINGS)
         atomic_write_json(self.settings_path, settings)
         return settings
 
     def _load_state(self) -> dict[str, Any]:
         base: dict[str, Any] = {
+            "schemaVersion": STATE_SCHEMA_VERSION,
             "dark": None,
             "light": None,
             "lastRotatedAt": None,
@@ -378,10 +500,17 @@ class ThemeRotatorEngine:
             "linkedMode": False,
             "paused": False,
         }
+        did_migrate = False
         if self.state_path.is_file():
             raw = parse_jsonc_file(self.state_path)
             if isinstance(raw, dict):
-                base.update(raw)
+                migrated, did_migrate = migrate_config_dict(
+                    raw,
+                    STATE_SCHEMA_VERSION,
+                    STATE_MIGRATIONS,
+                    self.state_path,
+                )
+                base.update(migrated)
         if not isinstance(base.get("stepCounter"), int):
             base["stepCounter"] = 0
         sq = base.get("shuffleQueues")
@@ -415,6 +544,8 @@ class ThemeRotatorEngine:
         }
         base["linkedMode"] = self._is_linked_mode()
         base["paused"] = bool(self.settings.get("paused", False))
+        if did_migrate:
+            atomic_write_json(self.state_path, base)
         return base
 
     def _save_settings(self) -> None:
@@ -1229,6 +1360,8 @@ class ThemeRotatorEngine:
 
             merged = dict(self.settings)
             for k in DEFAULT_SETTINGS:
+                if k == "schemaVersion":
+                    continue
                 if k in patch and patch[k] is not None:
                     merged[k] = patch[k]
             self.settings = sanitize_settings(merged)
@@ -1315,8 +1448,60 @@ class ThemeRotatorEngine:
                     "linkedMode": self._is_linked_mode(),
                     "circadianWindow": win_name,
                 },
+                "updates": self.updater.get_status(),
                 "serverTimeEpoch": time.time(),
             }
+
+    def check_for_updates(self, force: bool = False) -> dict[str, Any]:
+        with self._cond:
+            interval_h = int(self.settings.get("updateCheckIntervalHours", 12))
+        self.updater.check_for_updates(force=force, min_interval_hours=interval_h)
+        return self.get_payload()
+
+    def pull_plugin_update(self, target: str = "all") -> dict[str, Any]:
+        self.updater.pull_update(target=target)
+        return self.get_payload()
+
+    def _maybe_trigger_background_update_check(self) -> None:
+        if self._stopped:
+            return
+        with self._cond:
+            interval_h = int(self.settings.get("updateCheckIntervalHours", 12))
+        if interval_h <= 0:
+            return
+        if not self.updater.is_check_due(interval_h):
+            return
+        with self._update_check_lock:
+            if self._update_check_in_flight:
+                return
+            self._update_check_in_flight = True
+
+        def _worker() -> None:
+            try:
+                self.updater.check_for_updates(force=False, min_interval_hours=interval_h)
+            except Exception as exc:
+                print(
+                    f"[{SERVER_NAME}] Background update check error: {exc}",
+                    file=sys.stderr,
+                )
+            finally:
+                with self._update_check_lock:
+                    self._update_check_in_flight = False
+
+        threading.Thread(
+            target=_worker, name="rotator-update-check", daemon=True
+        ).start()
+
+    def _seconds_until_update_check(self) -> float | None:
+        interval_h = int(self.settings.get("updateCheckIntervalHours", 12))
+        if interval_h <= 0:
+            return None
+        cache = self.updater.load_cache()
+        last_checked = cache.get("lastCheckedEpoch")
+        if not isinstance(last_checked, (int, float)):
+            return 0.0
+        rem = (float(last_checked) + interval_h * 3600.0) - time.time()
+        return max(0.0, rem)
 
     def format_summary_text(self, payload: dict[str, Any]) -> str:
         st = payload["state"]
@@ -1360,18 +1545,27 @@ class ThemeRotatorEngine:
             thread.join(timeout=2.0)
 
     def _timer_loop(self) -> None:
+        # Lazy non-blocking startup check (runs in its own daemon thread if due)
+        self._maybe_trigger_background_update_check()
         with self._cond:
             while not self._stopped:
+                self._maybe_trigger_background_update_check()
+                update_wait = self._seconds_until_update_check()
+                if update_wait is not None and update_wait <= 0.0:
+                    # Check was just triggered in background; don't busy-spin
+                    update_wait = 60.0
+
                 if self.settings.get("paused"):
-                    self._cond.wait()
+                    self._cond.wait(timeout=update_wait)
                     continue
                 nxt = self.state.get("nextRotationEpoch")
                 if not isinstance(nxt, (int, float)):
-                    self._cond.wait()
+                    self._cond.wait(timeout=update_wait)
                     continue
                 delay = nxt - time.time()
                 if delay > 0:
-                    self._cond.wait(timeout=delay)
+                    wait_sec = min(delay, update_wait) if update_wait is not None else delay
+                    self._cond.wait(timeout=wait_sec)
                     continue
                 try:
                     self._rotate_locked(slot="both")
@@ -1446,6 +1640,11 @@ class StdioMCPServer:
                 "items": {"type": "string"},
                 "description": "List of favorited theme keys (<pluginDir>/<id>) that receive 2x weight in shuffle mode.",
             },
+            "updateCheckIntervalHours": {
+                "type": "integer",
+                "enum": list(VALID_UPDATE_INTERVAL_HOURS),
+                "description": "Automatic GitHub release check frequency in hours: 0 (Off), 12 (2x/day), or 24 (Daily).",
+            },
         }
 
         return [
@@ -1501,10 +1700,41 @@ class StdioMCPServer:
             {
                 "name": "configure_rotator",
                 "title": "Configure LotR Theme Rotator",
-                "description": "Update LotR Theme Rotator settings (interval, pause/resume, order mode, pool mode, respect system theme, custom theme list, or favorites).",
+                "description": "Update LotR Theme Rotator settings (interval, pause/resume, order mode, pool mode, respect system theme, custom theme list, favorites, or update check frequency).",
                 "inputSchema": {
                     "type": "object",
                     "properties": settings_props,
+                    "additionalProperties": False,
+                },
+            },
+            {
+                "name": "check_for_updates",
+                "title": "Check for Plugin Updates",
+                "description": "Check GitHub Releases (devicenul/lotr-agy-theme) for newer versions of lotr-themes and lotr-theme-rotator.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "force": {
+                            "type": "boolean",
+                            "description": "If true, bypass the local interval cache and query GitHub Releases (still honoring ETag 304).",
+                        }
+                    },
+                    "additionalProperties": False,
+                },
+            },
+            {
+                "name": "pull_plugin_update",
+                "title": "Pull Plugin Update",
+                "description": "Safely download, validate, and atomically update lotr-themes, lotr-theme-rotator, or both from the latest GitHub Release.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "target": {
+                            "type": "string",
+                            "enum": ["lotr-themes", "lotr-theme-rotator", "all"],
+                            "description": "Which plugin target to update (default: all).",
+                        }
+                    },
                     "additionalProperties": False,
                 },
             },
@@ -1619,6 +1849,37 @@ class StdioMCPServer:
                 },
                 "_meta": {"ui": {"visibility": ["app"]}},
             },
+            {
+                "name": "app_check_updates",
+                "title": "Check for Updates (App)",
+                "description": "Check GitHub Releases for newer versions of lotr-themes and lotr-theme-rotator.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "force": {
+                            "type": "boolean",
+                        }
+                    },
+                    "additionalProperties": False,
+                },
+                "_meta": {"ui": {"visibility": ["app"]}},
+            },
+            {
+                "name": "app_pull_update",
+                "title": "Pull Update (App)",
+                "description": "Download, validate, and atomically apply a plugin update from the UI.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "target": {
+                            "type": "string",
+                            "enum": ["lotr-themes", "lotr-theme-rotator", "all"],
+                        }
+                    },
+                    "additionalProperties": False,
+                },
+                "_meta": {"ui": {"visibility": ["app"]}},
+            },
         ]
 
     def _call_tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
@@ -1646,6 +1907,12 @@ class StdioMCPServer:
             theme_key = str(args.get("themeKey") or "")
             slot = str(args.get("slot") or "auto")
             payload = self.engine.preview_theme(theme_key=theme_key, slot=slot)
+        elif name in ("check_for_updates", "app_check_updates"):
+            force = bool(args.get("force", name == "app_check_updates"))
+            payload = self.engine.check_for_updates(force=force)
+        elif name in ("pull_plugin_update", "app_pull_update"):
+            target = str(args.get("target") or "all")
+            payload = self.engine.pull_plugin_update(target=target)
         else:
             return {
                 "content": [{"type": "text", "text": f"Unknown tool: {name}"}],

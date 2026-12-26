@@ -712,6 +712,104 @@ button.fav-btn.is-fav {
   font-size: 12px;
 }
 
+/* Updates footer card */
+.updates-card {
+  gap: 8px;
+  padding: 10px 12px;
+}
+
+.update-targets {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 6px;
+}
+
+.update-target-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border-secondary);
+  font-size: 11.5px;
+}
+
+.update-target-name {
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+.update-target-ver {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11px;
+  color: var(--text-secondary);
+  margin-right: auto;
+}
+
+.update-status-muted {
+  font-size: 10.5px;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+
+.update-pill {
+  display: inline-flex;
+  align-items: center;
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--accent-bg);
+  color: var(--accent-text);
+  border: 1px solid var(--accent);
+  white-space: nowrap;
+}
+
+.update-actions-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.update-actions-left {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.release-notes-link {
+  font-size: 11px;
+  color: var(--accent-text);
+  text-decoration: none;
+}
+
+.release-notes-link:hover {
+  text-decoration: underline;
+}
+
+.update-notice {
+  padding: 6px 9px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--success-text);
+  background: rgba(120, 204, 154, 0.1);
+  color: var(--success-text);
+  font-size: 11.5px;
+}
+
+.update-error {
+  font-size: 11px;
+  color: var(--danger-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .hint-footer {
   font-size: 11px;
   color: var(--text-tertiary);
