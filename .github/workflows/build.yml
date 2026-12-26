@@ -16,6 +16,20 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Build and verify Rotator UI
+        run: |
+          set -euo pipefail
+          cd rotator/ui-src
+          npm ci --no-audit --no-fund
+          npm run build
+          cd ../..
+          git diff --exit-code rotator/ui/app.html || (echo "rotator/ui/app.html is out of date; run 'cd rotator/ui-src && npm run build' and commit the result." >&2 && exit 1)
+
       - name: Pull latest upstream releases and validate uber bundle
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

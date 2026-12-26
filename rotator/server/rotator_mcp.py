@@ -25,12 +25,26 @@ from pathlib import Path
 from typing import Any
 
 SERVER_NAME = "lotr-theme-rotator"
-SERVER_VERSION = "1.0.0"
 DEFAULT_PROTOCOL_VERSION = "2024-11-05"
 APP_URI = "ui://theme-rotator/app.html"
 APP_MIME = "text/html;profile=mcp-app"
 ROTATOR_LABEL = "LotR Theme Rotator"
 WALLPAPER_SURFACES = ("home", "chat", "chatColumn")
+MAX_HISTORY = 20
+VALID_ORDERS = ("sequential", "shuffle", "circadian", "journey")
+
+
+def _load_plugin_version() -> str:
+    manifest_path = Path(__file__).resolve().parent.parent / "plugin.json"
+    try:
+        data = json.loads(manifest_path.read_text(encoding="utf-8"))
+        version = str(data.get("version") or "").strip()
+        return version or "1.0.0"
+    except Exception:
+        return "1.0.0"
+
+
+SERVER_VERSION = _load_plugin_version()
 
 LOTR_PLUGIN_DIRS = {
     "lotr-themes",
@@ -45,6 +59,60 @@ LOTR_PLUGIN_DIRS = {
     "hobbit-hole",
 }
 
+# Canonical realm slug -> display name
+REALM_DISPLAY_NAMES: dict[str, str] = {
+    "hobbit-hole": "Bag End",
+    "shire": "The Shire",
+    "rivendell": "Rivendell",
+    "moria": "Mines of Moria",
+    "lothlorien": "Lothlórien",
+    "isengard": "Isengard",
+    "minas-tirith": "Minas Tirith",
+    "mordor": "Plains of Mordor",
+    "grey-havens": "Grey Havens",
+}
+
+REALM_ALIASES: dict[str, str] = {
+    "hobbit-hole": "hobbit-hole",
+    "bag-end": "hobbit-hole",
+    "shire": "shire",
+    "the-shire": "shire",
+    "rivendell": "rivendell",
+    "moria": "moria",
+    "mines-of-moria": "moria",
+    "lothlorien": "lothlorien",
+    "isengard": "isengard",
+    "minas-tirith": "minas-tirith",
+    "mordor": "mordor",
+    "mordor-plains": "mordor",
+    "grey-havens": "grey-havens",
+}
+
+# Fellowship Narrative Route
+JOURNEY_ORDER: tuple[str, ...] = (
+    "hobbit-hole",
+    "shire",
+    "rivendell",
+    "moria",
+    "lothlorien",
+    "isengard",
+    "minas-tirith",
+    "mordor",
+    "grey-havens",
+)
+
+# Circadian (Time-of-Day) windows: (start_hour_inclusive, end_hour_exclusive, name, realms, preferred_mode)
+CIRCADIAN_WINDOWS: tuple[tuple[int, int, str, tuple[str, ...], str], ...] = (
+    (5, 7, "Dawn", ("grey-havens", "shire"), "light"),
+    (7, 11, "Morning", ("shire", "hobbit-hole"), "light"),
+    (11, 14, "Midday", ("minas-tirith", "isengard"), "light"),
+    (14, 18, "Afternoon", ("rivendell", "lothlorien"), "light"),
+    (18, 20, "Twilight", ("rivendell", "lothlorien", "grey-havens"), "dark"),
+    (20, 23, "Night", ("hobbit-hole", "shire", "minas-tirith"), "dark"),
+    (23, 24, "Deep Night", ("moria", "isengard", "mordor"), "dark"),
+    (0, 5, "Deep Night", ("moria", "isengard", "mordor"), "dark"),
+)
+
 DEFAULT_SETTINGS: dict[str, Any] = {
     "intervalMinutes": 5,
     "paused": False,
@@ -52,6 +120,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "poolMode": "all",
     "enabledThemes": [],
     "respectSystemTheme": True,
+    "favorites": [],
 }
 
 
@@ -59,6 +128,41 @@ def utc_iso(ts: float | None = None) -> str:
     if ts is None:
         ts = time.time()
     return dt.datetime.fromtimestamp(ts, tz=dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def parse_semver(version: Any) -> tuple[int, int, int]:
+    """Parse a semver string into a comparable 3-tuple."""
+    raw = str(version or "").strip().lstrip("vV")
+    match = re.match(r"^(\d+)(?:\.(\d+))?(?:\.(\d+))?", raw)
+    if not match:
+        return (0, 0, 0)
+    return (
+        int(match.group(1) or 0),
+        int(match.group(2) or 0),
+        int(match.group(3) or 0),
+    )
+
+
+def infer_realm_slug(theme_id: str, plugin_dir: str = "") -> str:
+    """Derive a canonical realm slug from a theme id or plugin directory name."""
+    base = re.sub(r"-(dark|light)$", "", theme_id.strip().lower())
+    if base in REALM_ALIASES:
+        return REALM_ALIASES[base]
+    pdir = plugin_dir.strip().lower()
+    if pdir in REALM_ALIASES:
+        return REALM_ALIASES[pdir]
+    return base or pdir or "other"
+
+
+def current_circadian_window(hour: int | None = None) -> tuple[str, tuple[str, ...], str]:
+    """Return (window_name, realm_slugs, preferred_mode) for the given local hour (0-23)."""
+    if hour is None:
+        hour = dt.datetime.now().hour
+    hour = int(hour) % 24
+    for start_h, end_h, name, realms, pref_mode in CIRCADIAN_WINDOWS:
+        if start_h <= hour < end_h:
+            return name, realms, pref_mode
+    return "Deep Night", ("moria", "isengard", "mordor"), "dark"
 
 
 def strip_jsonc(text: str) -> str:
@@ -170,6 +274,18 @@ def atomic_write_json(path: Path, data: Any) -> None:
         raise
 
 
+def _dedupe_str_list(items: Any) -> list[str]:
+    if not isinstance(items, list):
+        return []
+    seen: set[str] = set()
+    cleaned: list[str] = []
+    for item in items:
+        if isinstance(item, str) and item and item not in seen:
+            seen.add(item)
+            cleaned.append(item)
+    return cleaned
+
+
 def sanitize_settings(raw: dict[str, Any] | None) -> dict[str, Any]:
     s = dict(DEFAULT_SETTINGS)
     if not isinstance(raw, dict):
@@ -186,23 +302,20 @@ def sanitize_settings(raw: dict[str, Any] | None) -> dict[str, Any]:
     if "paused" in raw and isinstance(raw["paused"], bool):
         s["paused"] = raw["paused"]
 
-    if raw.get("order") in ("sequential", "shuffle"):
+    if raw.get("order") in VALID_ORDERS:
         s["order"] = raw["order"]
 
     if raw.get("poolMode") in ("all", "custom"):
         s["poolMode"] = raw["poolMode"]
 
-    if "enabledThemes" in raw and isinstance(raw["enabledThemes"], list):
-        seen: set[str] = set()
-        cleaned: list[str] = []
-        for item in raw["enabledThemes"]:
-            if isinstance(item, str) and item and item not in seen:
-                seen.add(item)
-                cleaned.append(item)
-        s["enabledThemes"] = cleaned
+    if "enabledThemes" in raw:
+        s["enabledThemes"] = _dedupe_str_list(raw["enabledThemes"])
 
     if "respectSystemTheme" in raw and isinstance(raw["respectSystemTheme"], bool):
         s["respectSystemTheme"] = raw["respectSystemTheme"]
+
+    if "favorites" in raw:
+        s["favorites"] = _dedupe_str_list(raw["favorites"])
 
     return s
 
@@ -217,7 +330,8 @@ class ThemeRotatorEngine:
         self.themes_dir = self.plugin_root / "themes"
         self.assets_dir = self.plugin_root / "assets"
         self.lock = threading.RLock()
-        self.stop_event = threading.Event()
+        self._cond = threading.Condition(self.lock)
+        self._stopped = False
         self._timer_thread: threading.Thread | None = None
 
         self.data_dir.mkdir(parents=True, exist_ok=True)
@@ -245,6 +359,10 @@ class ThemeRotatorEngine:
             "nextRotationEpoch": None,
             "stepCounter": 0,
             "shuffleQueues": {"dark": [], "light": [], "linked": []},
+            "history": [],
+            "pinnedSlots": {"dark": False, "light": False},
+            "linkedMode": False,
+            "paused": False,
         }
         if self.state_path.is_file():
             raw = parse_jsonc_file(self.state_path)
@@ -259,23 +377,57 @@ class ThemeRotatorEngine:
             bucket: [k for k in sq.get(bucket, []) if isinstance(k, str)]
             for bucket in ("dark", "light", "linked")
         }
+        raw_history = base.get("history")
+        if not isinstance(raw_history, list):
+            raw_history = []
+        cleaned_history: list[dict[str, Any]] = []
+        for entry in raw_history[-MAX_HISTORY:]:
+            if isinstance(entry, dict) and (entry.get("dark") or entry.get("light")):
+                cleaned_history.append(
+                    {
+                        "dark": entry.get("dark") if isinstance(entry.get("dark"), str) else None,
+                        "light": entry.get("light") if isinstance(entry.get("light"), str) else None,
+                        "at": entry.get("at") if isinstance(entry.get("at"), str) else None,
+                    }
+                )
+        base["history"] = cleaned_history
+
+        raw_pinned = base.get("pinnedSlots")
+        if not isinstance(raw_pinned, dict):
+            raw_pinned = {}
+        base["pinnedSlots"] = {
+            "dark": bool(raw_pinned.get("dark", False)),
+            "light": bool(raw_pinned.get("light", False)),
+        }
+        base["linkedMode"] = self._is_linked_mode()
+        base["paused"] = bool(self.settings.get("paused", False))
         return base
 
     def _save_settings(self) -> None:
         atomic_write_json(self.settings_path, self.settings)
 
     def _save_state(self) -> None:
+        self.state["linkedMode"] = self._is_linked_mode()
+        self.state["paused"] = bool(self.settings.get("paused", False))
         atomic_write_json(self.state_path, self.state)
 
     def discover_themes(self) -> list[dict[str, Any]]:
-        """Scan sibling plugin directories under plugins_root for themes/*.json."""
+        """Scan sibling plugin directories under plugins_root for themes/*.json.
+
+        Deduplication precedence is deterministic:
+        1. Standalone realm plugins override the unified `lotr-themes` bundle.
+        2. Among plugins with the same precedence, higher semver wins.
+        3. Tie-breaker: directory name ascending.
+        """
         discovered: list[dict[str, Any]] = []
         seen_keys: set[str] = set()
 
         if not self.plugins_root.is_dir():
             return discovered
 
-        for entry in sorted(self.plugins_root.iterdir(), key=lambda p: p.name.lower()):
+        # Collect candidate plugin entries first so we can sort by deterministic precedence.
+        candidates: list[tuple[int, tuple[int, int, int], str, Path, Path, dict[str, Any], str]] = []
+        for entry in self.plugins_root.iterdir():
             if not entry.is_dir():
                 continue
             try:
@@ -309,6 +461,24 @@ class ThemeRotatorEngine:
             if not is_lotr:
                 continue
 
+            is_bundle = 1 if (entry.name.lower() == "lotr-themes" or manifest_name == "lotr-themes") else 0
+            semver = parse_semver(plugin_manifest.get("version"))
+            candidates.append(
+                (
+                    is_bundle,
+                    (-semver[0], -semver[1], -semver[2]),
+                    entry.name.lower(),
+                    entry,
+                    resolved,
+                    plugin_manifest,
+                    plugin_name,
+                )
+            )
+
+        candidates.sort(key=lambda item: (item[0], item[1], item[2]))
+
+        for _is_bundle, _neg_ver, _lower_dir, entry, resolved, _manifest, plugin_name in candidates:
+            themes_subdir = entry / "themes"
             for tf in sorted(themes_subdir.glob("*.json"), key=lambda p: p.name.lower()):
                 data = parse_jsonc_file(tf)
                 if not data:
@@ -323,6 +493,8 @@ class ThemeRotatorEngine:
                 key = f"{entry.name}/{theme_id}"
 
                 label = str(data.get("label") or theme_id).strip() or theme_id
+                realm_slug = infer_realm_slug(theme_id, entry.name)
+                realm_name = REALM_DISPLAY_NAMES.get(realm_slug, plugin_name)
 
                 seeds = data.get("seeds") if isinstance(data.get("seeds"), dict) else {}
                 syntax = data.get("syntax") if isinstance(data.get("syntax"), dict) else {}
@@ -331,25 +503,42 @@ class ThemeRotatorEngine:
                 )
 
                 default_bg = "#f5f5f5" if mode == "light" else "#121216"
+                default_sidebar = "#eae7df" if mode == "light" else "#181920"
                 default_fg = "#1c1c1e" if mode == "light" else "#e8e8ec"
                 default_primary = "#3b82f6"
-                swatches = [
-                    str(seeds.get("background") or default_bg),
-                    str(seeds.get("primary") or default_primary),
-                    str(seeds.get("foreground") or default_fg),
-                ]
+
+                bg_color = str(seeds.get("background") or default_bg)
+                sidebar_color = str(
+                    seeds.get("sidebar")
+                    or seeds.get("card")
+                    or seeds.get("surface")
+                    or default_sidebar
+                )
+                primary_color = str(seeds.get("primary") or default_primary)
+                fg_color = str(seeds.get("foreground") or default_fg)
+
+                swatches = [bg_color, primary_color, fg_color]
+                preview_colors = {
+                    "sidebar": sidebar_color,
+                    "background": bg_color,
+                    "primary": primary_color,
+                    "foreground": fg_color,
+                }
 
                 discovered.append(
                     {
                         "key": key,
                         "pluginDir": entry.name,
                         "pluginName": plugin_name,
+                        "realmSlug": realm_slug,
+                        "realmName": realm_name,
                         "id": theme_id,
                         "label": label,
                         "mode": mode,
-                        "isLotr": is_lotr,
+                        "isLotr": True,
                         "hasWallpapers": bool(wallpapers),
                         "swatches": swatches,
+                        "previewColors": preview_colors,
                         "seeds": seeds,
                         "syntax": syntax,
                         "wallpapers": wallpapers,
@@ -357,7 +546,16 @@ class ThemeRotatorEngine:
                     }
                 )
 
-        discovered.sort(key=lambda t: (t["pluginName"].lower(), t["label"].lower(), t["mode"]))
+        # Consistent sorting by Realm (Fellowship order, then alphabetical) regardless of install method
+        journey_idx = {slug: i for i, slug in enumerate(JOURNEY_ORDER)}
+        discovered.sort(
+            key=lambda t: (
+                journey_idx.get(t["realmSlug"], len(JOURNEY_ORDER)),
+                t["realmName"].lower(),
+                0 if t["mode"] == "dark" else 1,
+                t["label"].lower(),
+            )
+        )
         return discovered
 
     def _theme_summary(self, theme: dict[str, Any]) -> dict[str, Any]:
@@ -365,23 +563,36 @@ class ThemeRotatorEngine:
             "key": theme["key"],
             "pluginDir": theme["pluginDir"],
             "pluginName": theme["pluginName"],
+            "realmSlug": theme["realmSlug"],
+            "realmName": theme["realmName"],
             "id": theme["id"],
             "label": theme["label"],
             "mode": theme["mode"],
             "isLotr": theme["isLotr"],
             "hasWallpapers": theme["hasWallpapers"],
             "swatches": theme["swatches"],
+            "previewColors": theme["previewColors"],
         }
 
     def _slot_record(self, theme: dict[str, Any]) -> dict[str, Any]:
+        theme_id = str(theme["id"])
+        mode = str(theme["mode"])
+        if re.search(r"-(dark|light)$", theme_id, re.IGNORECASE):
+            variant_id = theme_id
+        else:
+            variant_id = f"{theme['realmSlug']}-{mode}"
         return {
             "key": theme["key"],
-            "id": theme["id"],
+            "id": theme_id,
+            "variantId": variant_id,
             "label": theme["label"],
             "pluginDir": theme["pluginDir"],
             "pluginName": theme["pluginName"],
-            "mode": theme["mode"],
+            "realmSlug": theme["realmSlug"],
+            "realmName": theme["realmName"],
+            "mode": mode,
             "swatches": theme["swatches"],
+            "previewColors": theme["previewColors"],
         }
 
     def _is_linked_mode(self) -> bool:
@@ -390,15 +601,16 @@ class ThemeRotatorEngine:
             and not self.settings["respectSystemTheme"]
         )
 
-    def _reconcile_enabled_themes(self, themes: list[dict[str, Any]]) -> bool:
-        """Migrate stale <old-plugin>/<id> keys to current discovered keys and drop dead/non-LOTR keys."""
-        if not themes or not self.settings.get("enabledThemes"):
-            return False
+    def _reconcile_key_list(
+        self, raw_keys: list[str], themes: list[dict[str, Any]]
+    ) -> list[str]:
+        if not themes or not raw_keys:
+            return list(raw_keys)
         by_key = {t["key"]: t["key"] for t in themes}
         by_id = {t["id"].lower(): t["key"] for t in themes}
         reconciled: list[str] = []
         seen: set[str] = set()
-        for raw_key in self.settings["enabledThemes"]:
+        for raw_key in raw_keys:
             resolved: str | None = None
             if raw_key in by_key:
                 resolved = raw_key
@@ -409,11 +621,26 @@ class ThemeRotatorEngine:
             if resolved and resolved not in seen:
                 seen.add(resolved)
                 reconciled.append(resolved)
-        if reconciled != self.settings["enabledThemes"]:
-            self.settings["enabledThemes"] = reconciled
+        return reconciled
+
+    def _reconcile_enabled_themes(self, themes: list[dict[str, Any]]) -> bool:
+        """Migrate stale <old-plugin>/<id> keys to current discovered keys and drop dead/non-LOTR keys."""
+        if not themes:
+            return False
+        changed = False
+        if self.settings.get("enabledThemes"):
+            reconciled = self._reconcile_key_list(self.settings["enabledThemes"], themes)
+            if reconciled != self.settings["enabledThemes"]:
+                self.settings["enabledThemes"] = reconciled
+                changed = True
+        if self.settings.get("favorites"):
+            reconciled_favs = self._reconcile_key_list(self.settings["favorites"], themes)
+            if reconciled_favs != self.settings["favorites"]:
+                self.settings["favorites"] = reconciled_favs
+                changed = True
+        if changed:
             self._save_settings()
-            return True
-        return False
+        return changed
 
     def _eligible_pools(
         self, themes: list[dict[str, Any]]
@@ -430,57 +657,236 @@ class ThemeRotatorEngine:
         light_pool = [t for t in filtered if t["mode"] == "light"]
         return dark_pool, light_pool, filtered
 
+    def _build_shuffle_bag(
+        self, pool: list[dict[str, Any]], current_key: str | None
+    ) -> list[str]:
+        """Build a Fisher-Yates shuffle bag where favorited themes get 2x weight."""
+        favorites = set(self.settings.get("favorites") or [])
+        bag: list[str] = []
+        for item in pool:
+            bag.append(item["key"])
+            if item["key"] in favorites:
+                bag.append(item["key"])
+        random.shuffle(bag)
+        if len(bag) >= 2 and bag[0] == current_key:
+            for idx in range(1, len(bag)):
+                if bag[idx] != current_key:
+                    bag[0], bag[idx] = bag[idx], bag[0]
+                    break
+        # Avoid immediate back-to-back duplicates from 2x favorite entries when possible
+        if len(pool) >= 2:
+            for i in range(1, len(bag)):
+                if bag[i] == bag[i - 1]:
+                    for j in range(i + 1, len(bag)):
+                        if bag[j] != bag[i - 1]:
+                            bag[i], bag[j] = bag[j], bag[i]
+                            break
+        return bag
+
+    def _reconcile_shuffle_queues(
+        self,
+        themes: list[dict[str, Any]],
+        prev_pools: dict[str, set[str]],
+        prev_favorites: set[str],
+    ) -> None:
+        """Preserve existing shuffle queues when toggling individual themes or favorites:
+        prune removed keys, splice only newly added keys (not already-played ones),
+        and apply +1/-1 favorite weight deltas cleanly."""
+        dark_pool, light_pool, combined_pool = self._eligible_pools(themes)
+        queues = self.state.setdefault(
+            "shuffleQueues", {"dark": [], "light": [], "linked": []}
+        )
+        new_favorites = set(self.settings.get("favorites") or [])
+        added_favs = new_favorites - prev_favorites
+        removed_favs = prev_favorites - new_favorites
+
+        bucket_pools = {
+            "dark": (dark_pool, (self.state.get("dark") or {}).get("key")),
+            "light": (light_pool, (self.state.get("light") or {}).get("key")),
+            "linked": (
+                combined_pool,
+                (self.state.get("dark") or {}).get("key")
+                or (self.state.get("light") or {}).get("key"),
+            ),
+        }
+        for bucket, (pool, cur_key) in bucket_pools.items():
+            valid_keys = {t["key"] for t in pool}
+            prev_keys = prev_pools.get(bucket, set())
+            existing = [k for k in queues.get(bucket, []) if k in valid_keys]
+            if not existing:
+                queues[bucket] = []
+                continue
+
+            # 1. Splice only newly added pool keys (never re-splice already-played keys)
+            added_keys = valid_keys - prev_keys
+            for k in sorted(added_keys):
+                desired = 2 if k in new_favorites else 1
+                if k == cur_key:
+                    desired = max(0, desired - 1)
+                for _ in range(desired):
+                    min_idx = 1 if (k == cur_key and existing) else 0
+                    insert_at = random.randint(min_idx, len(existing))
+                    existing.insert(insert_at, k)
+
+            # 2. Apply favorite weight deltas to keys that remained in the pool
+            kept_keys = valid_keys & prev_keys
+            for k in sorted(added_favs & kept_keys):
+                if existing.count(k) < 2:
+                    min_idx = 1 if (k == cur_key and existing) else 0
+                    insert_at = random.randint(min_idx, len(existing))
+                    existing.insert(insert_at, k)
+
+            for k in sorted(removed_favs & kept_keys):
+                if existing.count(k) > 1:
+                    for idx in range(len(existing) - 1, -1, -1):
+                        if existing[idx] == k:
+                            existing.pop(idx)
+                            break
+
+            queues[bucket] = existing
+
+    def _pick_circadian(
+        self,
+        pool: list[dict[str, Any]],
+        current_key: str | None,
+        bucket: str,
+        hour: int | None = None,
+    ) -> dict[str, Any] | None:
+        _win_name, pref_realms, pref_mode = current_circadian_window(hour)
+        realm_rank = {slug: i for i, slug in enumerate(pref_realms)}
+
+        # Intersect with enabled pool
+        if bucket == "linked":
+            matched = [
+                t for t in pool
+                if t["realmSlug"] in realm_rank and t["mode"] == pref_mode
+            ]
+            if not matched:
+                matched = [t for t in pool if t["realmSlug"] in realm_rank]
+            if not matched:
+                matched = [t for t in pool if t["mode"] == pref_mode]
+        else:
+            matched = [t for t in pool if t["realmSlug"] in realm_rank]
+
+        if not matched:
+            matched = list(pool)
+
+        matched.sort(
+            key=lambda t: (
+                realm_rank.get(t["realmSlug"], len(pref_realms)),
+                0 if t["mode"] == pref_mode else 1,
+                t["label"].lower(),
+            )
+        )
+        if len(matched) == 1:
+            return matched[0]
+        if current_key:
+            for idx, item in enumerate(matched):
+                if item["key"] == current_key:
+                    return matched[(idx + 1) % len(matched)]
+        return matched[0]
+
+    def _pick_journey(
+        self, pool: list[dict[str, Any]], current_key: str | None
+    ) -> dict[str, Any] | None:
+        journey_rank = {slug: i for i, slug in enumerate(JOURNEY_ORDER)}
+        ordered = sorted(
+            pool,
+            key=lambda t: (
+                journey_rank.get(t["realmSlug"], len(JOURNEY_ORDER)),
+                0 if t["mode"] == "light" else 1,
+                t["label"].lower(),
+            ),
+        )
+        if len(ordered) == 1:
+            return ordered[0]
+        if current_key:
+            for idx, item in enumerate(ordered):
+                if item["key"] == current_key:
+                    return ordered[(idx + 1) % len(ordered)]
+        return ordered[0]
+
     def _pick_next(
-        self, pool: list[dict[str, Any]], current_key: str | None, bucket: str
+        self,
+        pool: list[dict[str, Any]],
+        current_key: str | None,
+        bucket: str,
+        *,
+        hour: int | None = None,
     ) -> dict[str, Any] | None:
         if not pool:
             return None
         if len(pool) == 1:
             return pool[0]
 
-        if self.settings["order"] == "shuffle":
+        order = self.settings["order"]
+
+        if order == "circadian":
+            return self._pick_circadian(pool, current_key, bucket, hour=hour)
+
+        if order == "journey":
+            return self._pick_journey(pool, current_key)
+
+        if order == "shuffle":
             by_key = {t["key"]: t for t in pool}
             queues = self.state.setdefault(
                 "shuffleQueues", {"dark": [], "light": [], "linked": []}
             )
-            queue = [k for k in queues.get(bucket, []) if k in by_key and k != current_key]
-            if not queue:
-                # Refill Fisher-Yates shuffle bag so every theme plays once before repeating.
-                queue = list(by_key.keys())
-                random.shuffle(queue)
-                if len(queue) >= 2 and queue[0] == current_key:
-                    swap_idx = random.randint(1, len(queue) - 1)
-                    queue[0], queue[swap_idx] = queue[swap_idx], queue[0]
+            queue = [k for k in queues.get(bucket, []) if k in by_key]
+            # Drop leading entries identical to current_key if other themes remain
+            while queue and queue[0] == current_key and any(k != current_key for k in queue):
+                queue.pop(0)
+            if not queue or (len(queue) == 1 and queue[0] == current_key):
+                queue = self._build_shuffle_bag(pool, current_key)
             chosen_key = queue.pop(0)
             queues[bucket] = queue
             return by_key[chosen_key]
 
-        # Sequential
+        # Sequential: alphabetical by label, then mode
+        ordered = sorted(
+            pool,
+            key=lambda t: (
+                t["label"].lower(),
+                0 if t["mode"] == "dark" else 1,
+                t["key"].lower(),
+            ),
+        )
         if current_key:
-            for idx, item in enumerate(pool):
+            for idx, item in enumerate(ordered):
                 if item["key"] == current_key:
-                    return pool[(idx + 1) % len(pool)]
-        return pool[0]
+                    return ordered[(idx + 1) % len(ordered)]
+        return ordered[0]
+
+    def _push_history(self) -> None:
+        dark_key = (self.state.get("dark") or {}).get("key")
+        light_key = (self.state.get("light") or {}).get("key")
+        if not dark_key and not light_key:
+            return
+        history = self.state.setdefault("history", [])
+        if history:
+            last = history[-1]
+            if last.get("dark") == dark_key and last.get("light") == light_key:
+                return
+        history.append({"dark": dark_key, "light": light_key, "at": utc_iso()})
+        if len(history) > MAX_HISTORY:
+            del history[:-MAX_HISTORY]
 
     def _apply_theme_to_slot(self, slot_mode: str, theme: dict[str, Any]) -> None:
-        """Copy theme wallpapers into assets/ and atomically write themes/rotator-<mode>.json."""
-        assert slot_mode in ("dark", "light")
+        """Atomically copy new theme wallpapers, write themes/rotator-<mode>.json,
+        and only then remove stale wallpaper files from earlier steps."""
+        if slot_mode not in ("dark", "light"):
+            raise ValueError(f"Invalid slot_mode: {slot_mode}")
+
         self.state["stepCounter"] = int(self.state.get("stepCounter", 0)) + 1
         step = self.state["stepCounter"]
 
-        # Remove previous synced wallpaper assets for this slot
         prefix = f"slot-{slot_mode}-"
-        for existing in self.assets_dir.iterdir():
-            if existing.is_file() and existing.name.startswith(prefix):
-                try:
-                    existing.unlink()
-                except OSError:
-                    pass
-
+        new_files: set[str] = set()
         synced_wallpapers: dict[str, Any] = {}
         source_dir: Path = theme["sourceDir"]
         raw_wallpapers = theme.get("wallpapers") or {}
 
+        # Step 1: Copy new step assets first so the active theme JSON never points to missing files
         for surface in WALLPAPER_SURFACES:
             wp = raw_wallpapers.get(surface)
             if not isinstance(wp, dict):
@@ -501,6 +907,7 @@ class ThemeRotatorEngine:
             dest_name = f"slot-{slot_mode}-{surface}-{step}{ext}"
             dest_path = self.assets_dir / dest_name
             shutil.copyfile(src_path, dest_path)
+            new_files.add(dest_name)
 
             entry: dict[str, Any] = {"src": f"assets/{dest_name}"}
             if wp.get("rendering") in ("auto", "pixelated"):
@@ -520,8 +927,21 @@ class ThemeRotatorEngine:
         if synced_wallpapers:
             slot_payload["wallpapers"] = synced_wallpapers
 
+        # Step 2: Atomically replace rotator-<mode>.json
         atomic_write_json(self.themes_dir / f"rotator-{slot_mode}.json", slot_payload)
         self.state[slot_mode] = self._slot_record(theme)
+
+        # Step 3: Clean up stale wallpaper assets from earlier steps
+        for existing in self.assets_dir.iterdir():
+            if (
+                existing.is_file()
+                and existing.name.startswith(prefix)
+                and existing.name not in new_files
+            ):
+                try:
+                    existing.unlink()
+                except OSError:
+                    pass
 
     def _schedule_next(self, now: float | None = None) -> None:
         if now is None:
@@ -535,26 +955,51 @@ class ThemeRotatorEngine:
             self.state["nextRotationAt"] = utc_iso(nxt)
 
     def _startup_sync(self) -> None:
-        with self.lock:
+        with self._cond:
             dark_file = self.themes_dir / "rotator-dark.json"
+            light_file = self.themes_dir / "rotator-light.json"
             dark_data = parse_jsonc_file(dark_file) if dark_file.is_file() else None
-            needs_sync = (
+            light_data = parse_jsonc_file(light_file) if light_file.is_file() else None
+
+            needs_dark = (
                 not dark_data
                 or not dark_data.get("wallpapers")
                 or not self.state.get("dark")
             )
-            if needs_sync:
+            needs_light = (
+                not light_data
+                or not light_data.get("wallpapers")
+                or not self.state.get("light")
+            )
+            if needs_dark or needs_light:
                 themes = self.discover_themes()
                 if themes:
-                    self._rotate_locked(slot="both", themes=themes)
+                    slot = (
+                        "both"
+                        if (needs_dark and needs_light)
+                        else ("dark" if needs_dark else "light")
+                    )
+                    self._rotate_locked(
+                        slot=slot,
+                        themes=themes,
+                        record_history=False,
+                        respect_pins=False,
+                        force_apply=True,
+                    )
                     return
 
             if not self.settings["paused"] and not self.state.get("nextRotationEpoch"):
                 self._schedule_next()
-                self._save_state()
+            self._save_state()
 
     def _rotate_locked(
-        self, slot: str = "both", themes: list[dict[str, Any]] | None = None
+        self,
+        slot: str = "both",
+        themes: list[dict[str, Any]] | None = None,
+        *,
+        record_history: bool = True,
+        respect_pins: bool = True,
+        force_apply: bool = False,
     ) -> dict[str, Any]:
         if themes is None:
             themes = self.discover_themes()
@@ -562,51 +1007,182 @@ class ThemeRotatorEngine:
         dark_pool, light_pool, combined_pool = self._eligible_pools(themes)
         now = time.time()
         rotated_any = False
+        pinned = self.state.get("pinnedSlots") or {"dark": False, "light": False}
+        dark_pinned = respect_pins and bool(pinned.get("dark"))
+        light_pinned = respect_pins and bool(pinned.get("light"))
 
         if self._is_linked_mode():
-            current_key = (
-                (self.state.get("dark") or {}).get("key")
-                or (self.state.get("light") or {}).get("key")
-            )
-            chosen = self._pick_next(combined_pool, current_key, "linked")
-            if chosen:
-                self._apply_theme_to_slot("dark", chosen)
-                self._apply_theme_to_slot("light", chosen)
-                rotated_any = True
+            if not (dark_pinned or light_pinned):
+                cur_dark_key = (self.state.get("dark") or {}).get("key")
+                cur_light_key = (self.state.get("light") or {}).get("key")
+                current_key = cur_dark_key or cur_light_key
+                chosen = self._pick_next(combined_pool, current_key, "linked")
+                if chosen:
+                    apply_dark = force_apply or chosen["key"] != cur_dark_key
+                    apply_light = force_apply or chosen["key"] != cur_light_key
+                    if (apply_dark or apply_light) and record_history:
+                        self._push_history()
+                    if apply_dark:
+                        self._apply_theme_to_slot("dark", chosen)
+                        rotated_any = True
+                    if apply_light:
+                        self._apply_theme_to_slot("light", chosen)
+                        rotated_any = True
         else:
-            if slot in ("both", "dark"):
-                current_dark = (self.state.get("dark") or {}).get("key")
-                chosen_dark = self._pick_next(dark_pool, current_dark, "dark")
-                if chosen_dark:
-                    self._apply_theme_to_slot("dark", chosen_dark)
-                    rotated_any = True
+            chosen_dark = None
+            chosen_light = None
 
-            if slot in ("both", "light"):
+            if slot in ("both", "dark") and not dark_pinned:
+                current_dark = (self.state.get("dark") or {}).get("key")
+                cand_dark = self._pick_next(dark_pool, current_dark, "dark")
+                if cand_dark and (force_apply or cand_dark["key"] != current_dark):
+                    chosen_dark = cand_dark
+
+            if slot in ("both", "light") and not light_pinned:
                 current_light = (self.state.get("light") or {}).get("key")
-                chosen_light = self._pick_next(light_pool, current_light, "light")
-                if chosen_light:
-                    self._apply_theme_to_slot("light", chosen_light)
-                    rotated_any = True
+                cand_light = self._pick_next(light_pool, current_light, "light")
+                if cand_light and (force_apply or cand_light["key"] != current_light):
+                    chosen_light = cand_light
+
+            if (chosen_dark or chosen_light) and record_history:
+                self._push_history()
+
+            if chosen_dark:
+                self._apply_theme_to_slot("dark", chosen_dark)
+                rotated_any = True
+            if chosen_light:
+                self._apply_theme_to_slot("light", chosen_light)
+                rotated_any = True
 
         if rotated_any:
             self.state["lastRotatedAt"] = utc_iso(now)
         self._schedule_next(now)
         self._save_state()
+        self._cond.notify_all()
         return self.get_payload(themes=themes)
 
-    def rotate_now(self, slot: str = "both") -> dict[str, Any]:
+    def rotate_now(self, slot: str = "both", force: bool = False) -> dict[str, Any]:
         if slot not in ("both", "dark", "light"):
             slot = "both"
-        with self.lock:
-            return self._rotate_locked(slot=slot)
+        with self._cond:
+            if force or slot != "both":
+                respect_pins = False
+            else:
+                pinned = self.state.get("pinnedSlots") or {"dark": False, "light": False}
+                if self._is_linked_mode():
+                    # In linked mode there is only one active slot; manual rotate overrides its pin
+                    respect_pins = not (bool(pinned.get("dark")) or bool(pinned.get("light")))
+                else:
+                    # In dual-slot mode, respect individual pins unless both slots are pinned
+                    respect_pins = not (bool(pinned.get("dark")) and bool(pinned.get("light")))
+            return self._rotate_locked(slot=slot, respect_pins=respect_pins)
+
+    def rotate_previous(self) -> dict[str, Any]:
+        with self._cond:
+            themes = self.discover_themes()
+            by_key = {t["key"]: t for t in themes}
+            by_id = {t["id"].lower(): t for t in themes}
+            history = self.state.setdefault("history", [])
+            initial_len = len(history)
+            pinned = self.state.get("pinnedSlots") or {"dark": False, "light": False}
+            dark_pinned = bool(pinned.get("dark"))
+            light_pinned = bool(pinned.get("light"))
+            cur_dark_key = (self.state.get("dark") or {}).get("key")
+            cur_light_key = (self.state.get("light") or {}).get("key")
+
+            # If all active slots are pinned, avoid draining history without applying anything
+            if self._is_linked_mode() and (dark_pinned or light_pinned):
+                return self.get_payload(themes=themes)
+            if not self._is_linked_mode() and dark_pinned and light_pinned:
+                return self.get_payload(themes=themes)
+
+            def _resolve(key: str | None) -> dict[str, Any] | None:
+                if not key:
+                    return None
+                if key in by_key:
+                    return by_key[key]
+                tid = key.split("/", 1)[-1].lower()
+                return by_id.get(tid)
+
+            restored = False
+            while history and not restored:
+                entry = history.pop()
+                dark_theme = _resolve(entry.get("dark"))
+                light_theme = _resolve(entry.get("light"))
+                if self._is_linked_mode():
+                    target = dark_theme or light_theme
+                    if target:
+                        if target["key"] != cur_dark_key:
+                            self._apply_theme_to_slot("dark", target)
+                            restored = True
+                        if target["key"] != cur_light_key:
+                            self._apply_theme_to_slot("light", target)
+                            restored = True
+                else:
+                    if dark_theme and dark_theme["mode"] != "dark":
+                        dark_theme = None
+                    if light_theme and light_theme["mode"] != "light":
+                        light_theme = None
+                    if dark_theme and not dark_pinned and dark_theme["key"] != cur_dark_key:
+                        self._apply_theme_to_slot("dark", dark_theme)
+                        restored = True
+                    if light_theme and not light_pinned and light_theme["key"] != cur_light_key:
+                        self._apply_theme_to_slot("light", light_theme)
+                        restored = True
+
+            popped = len(history) != initial_len
+            if restored:
+                now = time.time()
+                self.state["lastRotatedAt"] = utc_iso(now)
+                self._schedule_next(now)
+                self._save_state()
+                self._cond.notify_all()
+            elif popped:
+                self._save_state()
+                self._cond.notify_all()
+            return self.get_payload(themes=themes)
+
+    def snooze(self, minutes: float = 15.0) -> dict[str, Any]:
+        with self._cond:
+            try:
+                mins = max(1.0, min(240.0, float(minutes)))
+            except (TypeError, ValueError):
+                mins = 15.0
+            now = time.time()
+            cur_next = self.state.get("nextRotationEpoch")
+            base = cur_next if isinstance(cur_next, (int, float)) and cur_next > now else now
+            nxt = base + mins * 60.0
+            if self.settings.get("paused"):
+                # Keep paused state if paused, or unpause? Push timer forward without unpausing if paused,
+                # otherwise update active nextRotationEpoch.
+                pass
+            else:
+                self.state["nextRotationEpoch"] = nxt
+                self.state["nextRotationAt"] = utc_iso(nxt)
+                self._save_state()
+                self._cond.notify_all()
+            return self.get_payload()
+
+    def pin_slot(self, slot: str = "both", pinned: bool = True) -> dict[str, Any]:
+        with self._cond:
+            pins = self.state.setdefault("pinnedSlots", {"dark": False, "light": False})
+            if self._is_linked_mode() or slot == "both":
+                pins["dark"] = bool(pinned)
+                pins["light"] = bool(pinned)
+            elif slot in ("dark", "light"):
+                pins[slot] = bool(pinned)
+            self._save_state()
+            self._cond.notify_all()
+            return self.get_payload()
 
     def preview_theme(self, theme_key: str, slot: str = "auto") -> dict[str, Any]:
-        with self.lock:
+        with self._cond:
             themes = self.discover_themes()
             target = next((t for t in themes if t["key"] == theme_key), None)
             if not target:
                 raise ValueError(f"Theme not found: {theme_key}")
 
+            self._push_history()
             now = time.time()
             if slot == "both" or (slot == "auto" and self._is_linked_mode()):
                 self._apply_theme_to_slot("dark", target)
@@ -619,13 +1195,23 @@ class ThemeRotatorEngine:
             self.state["lastRotatedAt"] = utc_iso(now)
             self._schedule_next(now)
             self._save_state()
+            self._cond.notify_all()
             return self.get_payload(themes=themes)
 
     def update_settings(self, patch: dict[str, Any]) -> dict[str, Any]:
-        with self.lock:
+        with self._cond:
             old_interval = self.settings["intervalMinutes"]
             old_paused = self.settings["paused"]
             old_linked = self._is_linked_mode()
+
+            themes = self.discover_themes()
+            old_dark, old_light, old_combined = self._eligible_pools(themes)
+            prev_pools = {
+                "dark": {t["key"] for t in old_dark},
+                "light": {t["key"] for t in old_light},
+                "linked": {t["key"] for t in old_combined},
+            }
+            prev_favorites = set(self.settings.get("favorites") or [])
 
             merged = dict(self.settings)
             for k in DEFAULT_SETTINGS:
@@ -634,22 +1220,27 @@ class ThemeRotatorEngine:
             self.settings = sanitize_settings(merged)
             self._save_settings()
 
+            self._reconcile_enabled_themes(themes)
+
             now = time.time()
+            state_dirty = False
             if self.settings["paused"] != old_paused or self.settings["intervalMinutes"] != old_interval:
                 self._schedule_next(now)
-                self._save_state()
+                state_dirty = True
             elif not self.settings["paused"] and not self.state.get("nextRotationEpoch"):
                 self._schedule_next(now)
-                self._save_state()
+                state_dirty = True
 
-            # Reset shuffle queues when pool or order settings change
-            if any(k in patch for k in ("order", "poolMode", "enabledThemes", "respectSystemTheme")):
+            # Reset shuffle queues only when order / poolMode / respectSystemTheme changes;
+            # preserve queues (prune removed, splice newly added, adjust favorite weights) otherwise.
+            if any(k in patch for k in ("order", "poolMode", "respectSystemTheme")):
                 self.state["shuffleQueues"] = {"dark": [], "light": [], "linked": []}
-                self._save_state()
+                state_dirty = True
+            elif any(k in patch for k in ("enabledThemes", "favorites")):
+                self._reconcile_shuffle_queues(themes, prev_pools, prev_favorites)
+                state_dirty = True
 
             # If toggling into/out of linked mode, align slots cleanly if needed
-            themes = self.discover_themes()
-            self._reconcile_enabled_themes(themes)
             if self._is_linked_mode() != old_linked and themes:
                 dark_pool, light_pool, combined_pool = self._eligible_pools(themes)
                 if self._is_linked_mode() and combined_pool:
@@ -657,7 +1248,7 @@ class ThemeRotatorEngine:
                     match = next((t for t in combined_pool if t["key"] == cur_key), combined_pool[0])
                     self._apply_theme_to_slot("dark", match)
                     self._apply_theme_to_slot("light", match)
-                    self._save_state()
+                    state_dirty = True
                 elif not self._is_linked_mode():
                     cur_dark = (self.state.get("dark") or {}).get("key")
                     if dark_pool and not any(t["key"] == cur_dark for t in dark_pool):
@@ -665,16 +1256,23 @@ class ThemeRotatorEngine:
                     cur_light = (self.state.get("light") or {}).get("key")
                     if light_pool and not any(t["key"] == cur_light for t in light_pool):
                         self._apply_theme_to_slot("light", light_pool[0])
-                    self._save_state()
+                    state_dirty = True
 
+            if state_dirty or self.state.get("linkedMode") != self._is_linked_mode() or self.state.get("paused") != self.settings["paused"]:
+                self._save_state()
+
+            self._cond.notify_all()
             return self.get_payload(themes=themes)
 
     def get_payload(self, themes: list[dict[str, Any]] | None = None) -> dict[str, Any]:
-        with self.lock:
+        with self._cond:
             if themes is None:
                 themes = self.discover_themes()
             dark_pool, light_pool, combined_pool = self._eligible_pools(themes)
             summaries = [self._theme_summary(t) for t in themes]
+            win_name, _win_realms, _win_mode = current_circadian_window()
+            history = self.state.get("history") or []
+            pinned = self.state.get("pinnedSlots") or {"dark": False, "light": False}
             return {
                 "settings": dict(self.settings),
                 "state": {
@@ -684,6 +1282,14 @@ class ThemeRotatorEngine:
                     "nextRotationAt": self.state.get("nextRotationAt"),
                     "nextRotationEpoch": self.state.get("nextRotationEpoch"),
                     "stepCounter": self.state.get("stepCounter", 0),
+                    "linkedMode": self._is_linked_mode(),
+                    "paused": bool(self.settings.get("paused", False)),
+                    "pinnedSlots": {
+                        "dark": bool(pinned.get("dark", False)),
+                        "light": bool(pinned.get("light", False)),
+                    },
+                    "historyCount": len(history),
+                    "canGoBack": len(history) > 0,
                 },
                 "themes": summaries,
                 "stats": {
@@ -693,6 +1299,7 @@ class ThemeRotatorEngine:
                     "eligibleDark": len(combined_pool) if self._is_linked_mode() else len(dark_pool),
                     "eligibleLight": len(combined_pool) if self._is_linked_mode() else len(light_pool),
                     "linkedMode": self._is_linked_mode(),
+                    "circadianWindow": win_name,
                 },
                 "serverTimeEpoch": time.time(),
             }
@@ -703,7 +1310,10 @@ class ThemeRotatorEngine:
         stats = payload["stats"]
         dark_label = (st.get("dark") or {}).get("label") or "None"
         light_label = (st.get("light") or {}).get("label") or "None"
-        status = "Paused" if cfg["paused"] else f"Every {cfg['intervalMinutes']}m ({cfg['order']})"
+        order_desc = cfg["order"]
+        if order_desc == "circadian":
+            order_desc = f"circadian · {stats.get('circadianWindow', '')}"
+        status = "Paused" if cfg["paused"] else f"Every {cfg['intervalMinutes']}m ({order_desc})"
         pool_desc = (
             "All installed themes"
             if cfg["poolMode"] == "all"
@@ -727,19 +1337,33 @@ class ThemeRotatorEngine:
         self._timer_thread.start()
 
     def stop(self) -> None:
-        self.stop_event.set()
+        thread: threading.Thread | None = None
+        with self._cond:
+            self._stopped = True
+            self._cond.notify_all()
+            thread = self._timer_thread
+        if thread and thread.is_alive() and thread is not threading.current_thread():
+            thread.join(timeout=2.0)
 
     def _timer_loop(self) -> None:
-        while not self.stop_event.wait(5.0):
-            try:
-                with self.lock:
-                    if self.settings.get("paused"):
-                        continue
-                    nxt = self.state.get("nextRotationEpoch")
-                    if isinstance(nxt, (int, float)) and time.time() >= nxt:
-                        self._rotate_locked(slot="both")
-            except Exception as exc:
-                print(f"[{SERVER_NAME}] Background rotation error: {exc}", file=sys.stderr)
+        with self._cond:
+            while not self._stopped:
+                if self.settings.get("paused"):
+                    self._cond.wait()
+                    continue
+                nxt = self.state.get("nextRotationEpoch")
+                if not isinstance(nxt, (int, float)):
+                    self._cond.wait()
+                    continue
+                delay = nxt - time.time()
+                if delay > 0:
+                    self._cond.wait(timeout=delay)
+                    continue
+                try:
+                    self._rotate_locked(slot="both")
+                except Exception as exc:
+                    print(f"[{SERVER_NAME}] Background rotation error: {exc}", file=sys.stderr)
+                    self._cond.wait(timeout=5.0)
 
 
 class StdioMCPServer:
@@ -786,8 +1410,8 @@ class StdioMCPServer:
             },
             "order": {
                 "type": "string",
-                "enum": ["sequential", "shuffle"],
-                "description": "Rotation order: sequential or shuffle.",
+                "enum": list(VALID_ORDERS),
+                "description": "Rotation order: sequential, shuffle, circadian (time-of-day), or journey (Fellowship route).",
             },
             "poolMode": {
                 "type": "string",
@@ -802,6 +1426,11 @@ class StdioMCPServer:
                 "type": "array",
                 "items": {"type": "string"},
                 "description": "List of enabled theme keys (<pluginDir>/<id>) for custom pool mode.",
+            },
+            "favorites": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "List of favorited theme keys (<pluginDir>/<id>) that receive 2x weight in shuffle mode.",
             },
         }
 
@@ -836,15 +1465,29 @@ class StdioMCPServer:
                             "type": "string",
                             "enum": ["both", "dark", "light"],
                             "description": "Which theme slot to rotate (default: both).",
-                        }
+                        },
+                        "force": {
+                            "type": "boolean",
+                            "description": "If true, rotate targeted slot(s) even when pinned.",
+                        },
                     },
+                    "additionalProperties": False,
+                },
+            },
+            {
+                "name": "rotate_theme_previous",
+                "title": "Previous Theme",
+                "description": "Restore the previously active Middle-earth theme from the rotator history stack.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {},
                     "additionalProperties": False,
                 },
             },
             {
                 "name": "configure_rotator",
                 "title": "Configure LotR Theme Rotator",
-                "description": "Update LotR Theme Rotator settings (interval, pause/resume, sequential/shuffle order, pool mode, respect system theme, or custom theme list).",
+                "description": "Update LotR Theme Rotator settings (interval, pause/resume, order mode, pool mode, respect system theme, custom theme list, or favorites).",
                 "inputSchema": {
                     "type": "object",
                     "properties": settings_props,
@@ -883,8 +1526,60 @@ class StdioMCPServer:
                         "slot": {
                             "type": "string",
                             "enum": ["both", "dark", "light"],
+                        },
+                        "force": {
+                            "type": "boolean",
+                        },
+                    },
+                    "additionalProperties": False,
+                },
+                "_meta": {"ui": {"visibility": ["app"]}},
+            },
+            {
+                "name": "app_rotate_previous",
+                "title": "Previous Theme (App)",
+                "description": "Restore the previously active theme from the history stack.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {},
+                    "additionalProperties": False,
+                },
+                "_meta": {"ui": {"visibility": ["app"]}},
+            },
+            {
+                "name": "app_snooze",
+                "title": "Snooze Rotation",
+                "description": "Push the next scheduled rotation forward by the given number of minutes without pausing.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "minutes": {
+                            "type": "number",
+                            "minimum": 1,
+                            "maximum": 240,
+                            "description": "Minutes to snooze (default: 15).",
                         }
                     },
+                    "additionalProperties": False,
+                },
+                "_meta": {"ui": {"visibility": ["app"]}},
+            },
+            {
+                "name": "app_pin_slot",
+                "title": "Pin or Unpin Slot",
+                "description": "Lock a theme slot so automatic rotations skip it.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "slot": {
+                            "type": "string",
+                            "enum": ["both", "dark", "light"],
+                        },
+                        "pinned": {
+                            "type": "boolean",
+                        },
+                    },
+                    "required": ["slot", "pinned"],
                     "additionalProperties": False,
                 },
                 "_meta": {"ui": {"visibility": ["app"]}},
@@ -920,7 +1615,17 @@ class StdioMCPServer:
             payload = self.engine.get_payload()
         elif name in ("rotate_theme_now", "app_rotate_now"):
             slot = str(args.get("slot") or "both")
-            payload = self.engine.rotate_now(slot=slot)
+            force = bool(args.get("force", False))
+            payload = self.engine.rotate_now(slot=slot, force=force)
+        elif name in ("rotate_theme_previous", "app_rotate_previous"):
+            payload = self.engine.rotate_previous()
+        elif name == "app_snooze":
+            minutes = args.get("minutes", 15)
+            payload = self.engine.snooze(minutes=minutes)
+        elif name == "app_pin_slot":
+            slot = str(args.get("slot") or "both")
+            pinned = bool(args.get("pinned", True))
+            payload = self.engine.pin_slot(slot=slot, pinned=pinned)
         elif name in ("configure_rotator", "app_update_settings"):
             payload = self.engine.update_settings(args)
         elif name == "app_preview_theme":
