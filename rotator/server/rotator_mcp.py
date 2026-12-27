@@ -1027,6 +1027,83 @@ class ThemeRotatorEngine:
         if len(history) > MAX_HISTORY:
             del history[:-MAX_HISTORY]
 
+    # Fallback WCAG AA palettes used only when a single-mode realm (e.g. Mordor/Moria)
+    # is applied to an opposite-mode slot in linkedMode (respectSystemTheme: false).
+    _FALLBACK_SLOT_SEEDS: dict[str, dict[str, str]] = {
+        "dark": {
+            "background": "#121318",
+            "foreground": "#e8e4dc",
+            "primary": "#d9984a",
+            "primaryForeground": "#140e06",
+            "codeForeground": "#f0cf86",
+            "sidebar": "#181a21",
+            "card": "#1e2029",
+            "homeGlow": "#d9984a26",
+            "border": "#c9c2b41f",
+            "cardBorder": "#c9c2b42b",
+            "link": "#88bfe6",
+            "success": "#78cc92",
+            "warning": "#f2bc52",
+            "error": "#f07268",
+            "sidebarStrong": "#0e1015",
+            "cardStrong": "#262934",
+            "borderStrong": "#d9d2c445",
+            "cardBorderStrong": "#e5ded054",
+        },
+        "light": {
+            "background": "#eee8dc",
+            "foreground": "#241d16",
+            "primary": "#8c4a1c",
+            "primaryForeground": "#fbf8f2",
+            "codeForeground": "#6e430e",
+            "sidebar": "#dcd3c1",
+            "card": "#faf7f1",
+            "homeGlow": "#c7964224",
+            "border": "#42342438",
+            "cardBorder": "#4234244a",
+            "link": "#1b5878",
+            "success": "#28633d",
+            "warning": "#8a5005",
+            "error": "#a62e24",
+            "sidebarStrong": "#cfc4ae",
+            "cardStrong": "#f2ece1",
+            "borderStrong": "#3426185e",
+            "cardBorderStrong": "#34261870",
+        },
+    }
+
+    def _resolve_slot_palette(
+        self, slot_mode: str, theme: dict[str, Any]
+    ) -> tuple[dict[str, Any], dict[str, Any] | None]:
+        """Return (seeds, syntax) whose polarity always matches slot_mode.
+
+        Antigravity derives text/chrome polarity from slot `mode` while applying
+        extra seeds (`sidebar`, `card`) verbatim. Placing Light seeds into a
+        `"mode": "dark"` slot produces white text on a beige sidebar / white
+        composer. During cross-mode rotation, borrow the same realm's
+        matching-mode sibling palette (or a clean WCAG AA fallback) while
+        keeping the chosen theme's wallpapers.
+        """
+        if theme.get("mode") == slot_mode:
+            return (theme.get("seeds") or {}, theme.get("syntax"))
+
+        realm_slug = theme.get("realmSlug")
+        plugin_dir = theme.get("pluginDir")
+        if realm_slug:
+            candidates = [
+                t
+                for t in self.discover_themes()
+                if t.get("realmSlug") == realm_slug and t.get("mode") == slot_mode
+            ]
+            if candidates:
+                same_plugin = next(
+                    (t for t in candidates if t.get("pluginDir") == plugin_dir),
+                    candidates[0],
+                )
+                return (same_plugin.get("seeds") or {}, same_plugin.get("syntax"))
+
+        return (dict(self._FALLBACK_SLOT_SEEDS[slot_mode]), None)
+
     def _apply_theme_to_slot(self, slot_mode: str, theme: dict[str, Any]) -> None:
         """Atomically copy new theme wallpapers, write themes/rotator-<mode>.json,
         and only then remove stale wallpaper files from earlier steps."""
@@ -1086,17 +1163,22 @@ class ThemeRotatorEngine:
             if wp.get("rendering") in ("auto", "pixelated"):
                 entry["rendering"] = wp["rendering"]
             if isinstance(wp.get("opacity"), (int, float)):
-                entry["opacity"] = wp["opacity"]
+                op = float(wp["opacity"])
+                # When placing a dark chat wallpaper into a light slot, cap opacity so dark prose stays readable
+                if surface == "chat" and slot_mode == "light" and theme.get("mode") == "dark":
+                    op = min(op, 0.42)
+                entry["opacity"] = op
             synced_wallpapers[surface] = entry
 
+        slot_seeds, slot_syntax = self._resolve_slot_palette(slot_mode, theme)
         slot_payload: dict[str, Any] = {
             "id": f"rotator-{slot_mode}",
             "label": ROTATOR_LABEL,
             "mode": slot_mode,
-            "seeds": theme.get("seeds") or {},
+            "seeds": slot_seeds,
         }
-        if theme.get("syntax"):
-            slot_payload["syntax"] = theme["syntax"]
+        if slot_syntax:
+            slot_payload["syntax"] = slot_syntax
         if synced_wallpapers:
             slot_payload["wallpapers"] = synced_wallpapers
 

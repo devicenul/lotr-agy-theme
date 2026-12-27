@@ -133,6 +133,7 @@ const ORDER_OPTIONS: Array<{ value: OrderMode; label: string; title: string }> =
 ];
 
 let payload: RotatorPayload | null = null;
+let hostTheme: "dark" | "light" = "dark";
 let lastPayloadFingerprint = "";
 let searchQuery = "";
 let activeFilter: FilterChip = "all";
@@ -142,7 +143,7 @@ let errorText: string | null = null;
 let clockOffsetSec = 0;
 let autoRefreshPending = false;
 
-const app = new App({ name: "LotR Theme Rotator", version: "1.5.0" }, {});
+const app = new App({ name: "LotR Theme Rotator", version: "1.5.1" }, {});
 
 const HEADER_ICON_SVG = `<svg class="header-icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="20" height="20" aria-hidden="true">
   <defs>
@@ -243,6 +244,25 @@ function isValidPayload(raw: unknown): raw is RotatorPayload {
   );
 }
 
+function syncUiTheme(): void {
+  let effectiveMode: "dark" | "light" = hostTheme;
+  if (payload) {
+    const slot = !payload.settings.respectSystemTheme
+      ? (payload.state.dark ?? payload.state.light)
+      : (hostTheme === "light" ? payload.state.light : payload.state.dark);
+    if (slot?.mode === "light" || slot?.mode === "dark") {
+      effectiveMode = slot.mode;
+    }
+  }
+  applyDocumentTheme(effectiveMode);
+  document.documentElement.dataset.theme = effectiveMode;
+  if (effectiveMode !== hostTheme) {
+    document.documentElement.dataset.themeOverride = "true";
+  } else {
+    delete document.documentElement.dataset.themeOverride;
+  }
+}
+
 function ingestPayload(raw: unknown, forceRender = true): void {
   if (!isValidPayload(raw)) return;
   const candidate = raw;
@@ -255,6 +275,7 @@ function ingestPayload(raw: unknown, forceRender = true): void {
   lastPayloadFingerprint = fp;
   errorText = null;
   autoRefreshPending = false;
+  syncUiTheme();
   if (forceRender || changed) {
     render();
   } else {
@@ -1271,15 +1292,21 @@ app.ontoolresult = (result) => {
 };
 
 app.onhostcontextchanged = (ctx) => {
-  if (ctx?.theme) applyDocumentTheme(ctx.theme);
+  if (ctx?.theme) {
+    hostTheme = ctx.theme === "light" ? "light" : "dark";
+  }
   if (ctx?.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
+  syncUiTheme();
 };
 
 async function init(): Promise<void> {
   await app.connect();
   const ctx = app.getHostContext();
-  if (ctx?.theme) applyDocumentTheme(ctx.theme);
+  if (ctx?.theme) {
+    hostTheme = ctx.theme === "light" ? "light" : "dark";
+  }
   if (ctx?.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
+  syncUiTheme();
 
   // If ontoolresult hasn't already populated payload, fetch it directly.
   if (!payload) {
