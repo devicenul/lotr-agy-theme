@@ -1,9 +1,9 @@
 {
   "mcpServers": {
     "rotator": {
-      "command": "python3",
+      "command": "node",
       "args": [
-        "${PLUGIN_ROOT}/server/rotator_mcp.py",
+        "${PLUGIN_ROOT}/server/launch_mcp.mjs",
         "--plugin-root",
         "${PLUGIN_ROOT}",
         "--data-dir",

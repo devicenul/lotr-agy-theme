@@ -143,7 +143,7 @@ let errorText: string | null = null;
 let clockOffsetSec = 0;
 let autoRefreshPending = false;
 
-const app = new App({ name: "LotR Theme Rotator", version: "1.5.1" }, {});
+const app = new App({ name: "LotR Theme Rotator", version: "1.6.1" }, {});
 
 const HEADER_ICON_SVG = `<svg class="header-icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="20" height="20" aria-hidden="true">
   <defs>

@@ -48,6 +48,7 @@ ROTATOR_REQUIRED_FILES = [
     "themes/rotator-light.json",
     "assets/.gitkeep",
     "assets/logo.svg",
+    "server/launch_mcp.mjs",
     "server/rotator_mcp.py",
     "server/updater.py",
     "ui/app.html",
@@ -135,7 +136,8 @@ def write_deterministic_zip_entry(zf: zipfile.ZipFile, src_path: Path, arcname: 
         date_time=DETERMINISTIC_ZIP_DT,
     )
     info.compress_type = zipfile.ZIP_DEFLATED
-    info.external_attr = 0o644 << 16
+    mode = 0o755 if info.filename.endswith((".py", ".mjs")) else 0o644
+    info.external_attr = mode << 16
     zf.writestr(info, src_path.read_bytes(), compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
 
 
